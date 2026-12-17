@@ -175,3 +175,48 @@ pub fn render_human(report: &DoctorReport) -> String {
 
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_required_tool_marks_report_not_ready() {
+        let report = evaluate_with(TOOL_SPECS, |program, args| {
+            if program == "cargo" && args.first().copied() == Some("clippy") {
+                None
+            } else {
+                Some("1.0.0".to_owned())
+            }
+        });
+
+        assert!(!report.ok);
+        let clippy = report.tools.iter().find(|t| t.name == "clippy").unwrap();
+        assert!(!clippy.installed);
+        assert!(clippy.required);
+        let human = render_human(&report);
+        assert!(human.contains("MISSING REQUIRED TOOLS"));
+        assert!(human.contains("rustup component add clippy"));
+    }
+
+    #[test]
+    fn missing_optional_tools_keep_report_ready() {
+        let report = evaluate_with(TOOL_SPECS, |program, args| {
+            let is_optional = program == "cargo"
+                && matches!(
+                    args.first().copied(),
+                    Some("nextest" | "deny" | "mutants" | "machete" | "+nightly")
+                );
+            if is_optional {
+                None
+            } else {
+                Some("1.0.0".to_owned())
+            }
+        });
+
+        assert!(report.ok);
+        let json = serde_json::to_string(&report).unwrap();
+        let parsed: DoctorReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, report);
+    }
+}
