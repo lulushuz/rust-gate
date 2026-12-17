@@ -116,3 +116,54 @@ fn scan_catches_forbidden_attrs_in_workspace_member_build_rs() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn scan_code_dir_covers_root_build_rs_workspace_crates_and_ignores_examples() {
+    let dir = temp_init_crate("code-dirs");
+    for rel in [
+        "build.rs",
+        "crates/sub/build.rs",
+        "crates/sub/src/lib.rs",
+        "crates/sub/tests/it.rs",
+        "examples/demo.rs",
+    ] {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let body = if rel.ends_with("lib.rs") {
+            "#[allow(clippy::unwrap_used)]\npub fn f() {}\n"
+        } else if rel.ends_with("it.rs") {
+            "#[allow(clippy::unwrap_used)]\n#[test]\nfn t() {}\n"
+        } else {
+            "#[allow(clippy::unwrap_used)]\nfn main() {}\n"
+        };
+        fs::write(p, body).unwrap();
+    }
+
+    let cfg = GateConfig::load(&dir).unwrap();
+    let res = run_scan(&dir, &cfg).unwrap();
+    assert_eq!(res.status, CheckStatus::Fail);
+
+    for expected_file in [
+        "build.rs",
+        "crates/sub/build.rs",
+        "crates/sub/src/lib.rs",
+        "crates/sub/tests/it.rs",
+    ] {
+        assert!(
+            res.findings.iter().any(|f| {
+                f.rule == "allow-attribute-forbidden" && f.file.as_deref() == Some(expected_file)
+            }),
+            "expected finding for {expected_file}, got {:?}",
+            res.findings
+        );
+    }
+    assert!(
+        !res.findings
+            .iter()
+            .any(|f| f.file.as_deref() == Some("examples/demo.rs")),
+        "examples/demo.rs should not be scanned as code dir: {:?}",
+        res.findings
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
