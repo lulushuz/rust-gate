@@ -334,3 +334,37 @@ pub fn render_docs_human(docs: &[GuideDocument]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_contains_all_ten_guides_with_non_empty_content() {
+        let items = list_guides();
+        assert_eq!(items.len(), 10);
+        for item in items {
+            let docs = get_guides(item.id).unwrap();
+            assert_eq!(docs.len(), 1);
+            assert!(!docs[0].content.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn search_ranks_relevant_guides_first() {
+        let err_hits = search_guides("error handling");
+        assert_eq!(err_hits.first().unwrap().id, "error-handling");
+        let lazy_hits = search_guides("lazylock");
+        assert_eq!(lazy_hits.first().unwrap().id, "modern-std-2024");
+        assert!(search_guides("   ").is_empty());
+    }
+
+    #[test]
+    fn get_supports_comma_separated_ids_and_rejects_unknown() {
+        let docs = get_guides("ownership-borrowing, panic-freedom").unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[0].id, "ownership-borrowing");
+        assert_eq!(docs[1].id, "panic-freedom");
+        assert!(get_guides("nonexistent-guide").is_err());
+    }
+}
