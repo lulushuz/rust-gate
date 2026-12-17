@@ -252,3 +252,79 @@ fn hash_file(path: &Path) -> Result<String> {
     }
     Ok(hex)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_project(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rust-gate-lock-{label}-{nanos}"));
+        fs::create_dir_all(dir.join("tests/contracts")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clean_write_and_verify_ignores_dotfiles() {
+        let dir = temp_project("clean");
+        let cfg = GateConfig::default();
+        fs::write(dir.join("tests/contracts/.gitkeep"), "").unwrap();
+        fs::write(dir.join("tests/contracts/b.rs"), "#[test] fn b() {}\n").unwrap();
+        fs::write(dir.join("tests/contracts/a.rs"), "#[test] fn a() {}\n").unwrap();
+
+        let written = write_lockfile(&dir, &cfg).unwrap();
+        assert_eq!(written.count, 2);
+        assert!(written.ok);
+
+        let checked = check_lockfile(&dir, &cfg).unwrap();
+        assert!(checked.ok);
+        assert_eq!(checked.mismatches, Vec::<ContractMismatch>::new());
+
+        let lock_text = fs::read_to_string(dir.join(&cfg.contracts.lockfile)).unwrap();
+        let a_pos = lock_text.find("tests/contracts/a.rs").unwrap();
+        let b_pos = lock_text.find("tests/contracts/b.rs").unwrap();
+        assert!(a_pos < b_pos, "entries must be sorted deterministically");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_detects_missing_lockfile_modified_deleted_and_unlocked() {
+        let dir = temp_project("mismatches");
+        let cfg = GateConfig::default();
+        let a_path = dir.join("tests/contracts/a.rs");
+        let b_path = dir.join("tests/contracts/b.rs");
+        fs::write(&a_path, "#[test] fn a() {}\n").unwrap();
+
+        let missing = verify_lockfile(&dir, &cfg).unwrap();
+        assert!(matches!(
+            missing.as_slice(),
+            [ContractMismatch::MissingLockfile { file_count: 1, .. }]
+        ));
+
+        write_lockfile(&dir, &cfg).unwrap();
+
+        fs::write(&a_path, "#[test] fn a() { /* edited */ }\n").unwrap();
+        let modified = verify_lockfile(&dir, &cfg).unwrap();
+        assert!(matches!(
+            modified.as_slice(),
+            [ContractMismatch::Modified { path, .. }] if path == "tests/contracts/a.rs"
+        ));
+
+        fs::remove_file(&a_path).unwrap();
+        fs::write(&b_path, "#[test] fn b() {}\n").unwrap();
+        let mixed = verify_lockfile(&dir, &cfg).unwrap();
+        assert_eq!(mixed.len(), 2);
+        assert!(mixed.iter().any(
+            |m| matches!(m, ContractMismatch::Deleted { path } if path == "tests/contracts/a.rs")
+        ));
+        assert!(mixed.iter().any(
+            |m| matches!(m, ContractMismatch::Unlocked { path } if path == "tests/contracts/b.rs")
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
