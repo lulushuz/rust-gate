@@ -19,9 +19,14 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install verification tools
+      - name: Install prebuilt verification tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-mutants,cargo-nextest
+      - name: Install rust-gate
         run: |
-          cargo install --locked cargo-deny cargo-mutants cargo-nextest
-          cargo install --locked rust-gate
-      - name: Run strict deep gate
-        run: rust-gate deep --strict --json
+          # Replace with `cargo install --locked rust-gate` once published on crates.io
+          cargo install --locked --git https://github.com/lulushuz/rust-gate
+      - name: Run strict deep gate (full mutation sweep on CI)
+        run: rust-gate deep --strict --all-mutants --json
+        # For large PRs, use `--base-ref "origin/${{ github.base_ref }}"` instead of `--all-mutants`.

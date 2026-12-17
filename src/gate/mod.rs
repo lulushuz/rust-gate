@@ -7,6 +7,7 @@ pub mod fmt;
 pub mod lints_guard;
 pub mod mutants;
 pub mod mutants_parse;
+pub mod mutants_targets;
 pub mod optional;
 pub mod report;
 pub mod rust_lex;
@@ -41,6 +42,7 @@ pub fn run_deep(
     config: &GateConfig,
     strict: bool,
     all_mutants: bool,
+    base_ref: Option<&str>,
 ) -> Result<GateReport> {
     let scan_res = scan::run_scan(root, config)?;
     let fmt_res = fmt::run_fmt(root)?;
@@ -68,7 +70,7 @@ pub fn run_deep(
             }],
         )
     } else {
-        mutants::run_mutants(root, config, all_mutants)?
+        mutants::run_mutants(root, config, all_mutants, base_ref)?
     };
 
     let miri_res = unsafe_miri::run_unsafe_miri(root)?;

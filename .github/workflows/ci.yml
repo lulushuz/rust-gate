@@ -19,17 +19,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install deep verification tools
-        run: cargo install --locked cargo-deny cargo-mutants cargo-nextest
-      - name: Format check
-        run: cargo fmt --all -- --check
-      - name: Clippy check
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Full test suite
-        run: cargo test
-      - name: Self-dogfooding scan and lock verification
+      - name: Install prebuilt verification tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-mutants,cargo-nextest
+      - name: Verify contracts lock and run strict check gate
         run: |
           cargo run -- lock --check --json
-          cargo run -- scan --json
-      - name: Supply-chain check
+          cargo run -- check --strict --json
+      - name: Verify supply chain with cargo-deny
         run: cargo deny check
+      - name: Verify diff mutation coverage on PRs
+        if: github.event_name == 'pull_request'
+        run: cargo run -- deep --base-ref "origin/${{ github.base_ref }}" --json
