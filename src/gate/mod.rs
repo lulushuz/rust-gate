@@ -4,11 +4,13 @@ pub mod clippy;
 pub mod deny;
 pub mod fmt;
 pub mod lints_guard;
+pub mod optional;
 pub mod report;
 pub mod rust_lex;
 pub mod scan;
 pub mod stall;
 pub mod test;
+pub mod unsafe_miri;
 
 pub use report::{GateReport, GateSummary, finalize_report, render_report_human};
 
