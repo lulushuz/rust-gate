@@ -102,3 +102,29 @@ fn detects_lib_bin_lib_and_workspace_and_appends_gitignore() {
     assert!(ws_toml.contains("[workspace.lints.clippy]"));
     let _ = fs::remove_dir_all(&ws_dir);
 }
+
+#[test]
+fn scaffolded_ci_workflow_installs_all_strict_deep_tools() {
+    let dir = temp_crate(
+        "ci-tools",
+        "[package]\nname = \"cicheck\"\nversion = \"0.1.0\"\n",
+        &["src/lib.rs"],
+    );
+    let report = run_init(&dir, false).unwrap();
+    assert!(
+        report
+            .created
+            .contains(&".github/workflows/rust-gate.yml".to_owned())
+    );
+    let ci = fs::read_to_string(dir.join(".github/workflows/rust-gate.yml")).unwrap();
+    for required in [
+        "cargo-deny",
+        "cargo-mutants",
+        "cargo-nextest",
+        "cargo-machete",
+        "rust-gate deep --strict --all-mutants --json",
+    ] {
+        assert!(ci.contains(required), "missing `{required}` in ci.yml");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -43,7 +43,8 @@ pub fn collect_targets_with_base(
     let mut base_ref_error = None;
 
     if let Some(base) = base_ref {
-        let out = runner::run_cmd("git", &["diff", base, "--", "*.rs"], root)?;
+        let diff_base = resolve_diff_base(root, base, has_head)?;
+        let out = runner::run_cmd("git", &["diff", &diff_base, "--", "*.rs"], root)?;
         if out.success {
             diff_text = out.stdout;
         } else {
@@ -90,6 +91,20 @@ pub fn collect_targets_with_base(
         target_files: files.into_iter().collect(),
         base_ref_error,
     })
+}
+
+fn resolve_diff_base(root: &Path, base: &str, has_head: bool) -> Result<String> {
+    if !has_head {
+        return Ok(base.to_owned());
+    }
+    let mb = runner::run_cmd("git", &["merge-base", base, "HEAD"], root)?;
+    if mb.success {
+        let sha = mb.stdout.trim();
+        if !sha.is_empty() {
+            return Ok(sha.to_owned());
+        }
+    }
+    Ok(base.to_owned())
 }
 
 fn is_mutable_src_path(rel_path: &str, excludes: &[String]) -> bool {
@@ -171,6 +186,84 @@ mod tests {
         let cfg = GateConfig::default();
         let targets = collect_targets_with_base(&dir, &cfg, Some("nonexistent-ref-xyz")).unwrap();
         assert!(targets.base_ref_error.is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn git_commit_all(dir: &Path, msg: &str) {
+        assert!(runner::run_cmd("git", &["add", "."], dir).unwrap().success);
+        assert!(
+            runner::run_cmd(
+                "git",
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-m",
+                    msg,
+                ],
+                dir,
+            )
+            .unwrap()
+            .success
+        );
+    }
+
+    #[test]
+    fn base_ref_uses_merge_base_and_ignores_unrelated_main_commits() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rust-gate-mergebase-{nanos}"));
+        fs::create_dir_all(dir.join("src")).unwrap();
+
+        runner::run_cmd("git", &["init", "-b", "main"], &dir).unwrap();
+        fs::write(dir.join("src/base.rs"), "pub fn base() -> i32 { 1 }\n").unwrap();
+        git_commit_all(&dir, "initial main");
+
+        assert!(
+            runner::run_cmd("git", &["checkout", "-b", "feat"], &dir)
+                .unwrap()
+                .success
+        );
+        fs::write(dir.join("src/feature.rs"), "pub fn feat() -> i32 { 2 }\n").unwrap();
+        git_commit_all(&dir, "feature change");
+
+        assert!(
+            runner::run_cmd("git", &["checkout", "main"], &dir)
+                .unwrap()
+                .success
+        );
+        fs::write(
+            dir.join("src/unrelated.rs"),
+            "pub fn unrelated() -> i32 { 3 }\n",
+        )
+        .unwrap();
+        git_commit_all(&dir, "unrelated main commit");
+
+        assert!(
+            runner::run_cmd("git", &["checkout", "feat"], &dir)
+                .unwrap()
+                .success
+        );
+
+        let targets =
+            collect_targets_with_base(&dir, &GateConfig::default(), Some("main")).unwrap();
+        assert_eq!(targets.base_ref_error, None);
+        assert!(
+            targets.diff_text.contains("src/feature.rs"),
+            "{}",
+            targets.diff_text
+        );
+        assert!(
+            !targets.diff_text.contains("src/unrelated.rs"),
+            "{}",
+            targets.diff_text
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

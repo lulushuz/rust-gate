@@ -36,11 +36,11 @@ rust-gate deep --json
 | Command | Purpose |
 | :--- | :--- |
 | `rust-gate init [--force]` | Scaffold `rust-gate.toml`, `clippy.toml`, `deny.toml`, `AGENTS.md`, CI workflow, `tests/contracts/`, `contracts.lock`, and strict `[lints]` in `Cargo.toml`. |
-| `rust-gate doctor` | Inspect required (`rustc`, `cargo`, `rustfmt`, `clippy`) and optional (`nextest`, `deny`, `mutants`, `machete`, `miri`) tools. |
-| `rust-gate lock [--check]` | Human approval step: hash `tests/contracts/` into `contracts.lock` (or verify with `--check`). |
-| `rust-gate scan` | Zero-compile anti-cheat scan (contracts lock, lint guard, unjustified `#[ignore]`, file line limits). |
+| `rust-gate doctor [--path <DIR>]` | Inspect required (`rustc`, `cargo`, `rustfmt`, `clippy`) and optional (`nextest`, `deny`, `mutants`, `machete`, `miri`) tools plus project readiness files. |
+| `rust-gate lock [--check]` | Human approval step: hash `tests/contracts/` and protected configs (`rust-gate.toml`, `clippy.toml`, `deny.toml`) into `contracts.lock` (or verify with `--check`). |
+| `rust-gate scan` | Zero-compile anti-cheat scan (contracts/config lock, lint guard, forbidden `#[allow]` / unjustified `#[ignore]`, file line limits). |
 | `rust-gate check [--strict]` | Fast edit-loop verification gate (`scan` + `fmt` + `clippy` + `test`). |
-| `rust-gate deep [--strict] [--all-mutants]` | Shipping/CI verification gate (`check` + `deny` + smart `mutants` + conditional `miri` + `machete`). |
+| `rust-gate deep [--strict] [--all-mutants] [--base-ref <REF>]` | Shipping/CI verification gate (`check` + `deny` + smart `mutants` + conditional `miri` + `machete`). |
 | `rust-gate guide <search \| get \| list>` | Query offline embedded Modern Rust 2024+ guidance. |
 
 All commands support `--json` for concise agent consumption (bounded findings per check + single `next` action).
@@ -60,28 +60,30 @@ All commands support `--json` for concise agent consumption (bounded findings pe
 
 ```text
 src/
-├── main.rs               # clap CLI
-├── config.rs             # rust-gate.toml schema & defaults
-├── doctor.rs             # Toolchain readiness prober
-├── init.rs               # Project detection, templates & toml_edit lint injection
-├── lock.rs               # Deterministic SHA-256 contracts.lock
-├── runner.rs             # Subprocess runner
-├── guide/mod.rs          # Embedded Modern Rust guides (include_str!) & search
+├── main.rs                # clap CLI
+├── config.rs              # rust-gate.toml schema & defaults
+├── doctor.rs              # Toolchain readiness & project file prober
+├── init.rs                # Project detection, templates & toml_edit lint injection
+├── lock.rs                # Deterministic SHA-256 contracts.lock (contracts + configs)
+├── runner.rs              # Subprocess runner
+├── guide/mod.rs           # Embedded Modern Rust guides (include_str!) & search
 └── gate/
-    ├── mod.rs            # check & deep orchestrators
-    ├── report.rs         # Bounded findings, --strict, next-action generator
-    ├── stall.rs          # 3-strike identical failure detector
-    ├── scan.rs           # Contract lock, #[ignore], and file-size scanner
-    ├── lints_guard.rs    # Cargo.toml [lints] guard
-    ├── rust_lex.rs       # Comment/string-aware Rust line lexer
-    ├── fmt.rs            # rustfmt diff parser
-    ├── clippy.rs         # clippy JSON diagnostic parser
-    ├── test.rs           # cargo-nextest / cargo test + doc-test runner
-    ├── deny.rs           # cargo-deny NDJSON parser
-    ├── mutants.rs        # Smart tracked-diff + untracked-file cargo-mutants runner
-    ├── mutants_parse.rs  # outcomes.json parser
-    ├── unsafe_miri.rs    # Conditional unsafe scan & Miri runner
-    └── optional.rs       # Optional cargo-machete runner
+    ├── mod.rs             # check & deep orchestrators
+    ├── report.rs          # Bounded findings, --strict, next-action generator
+    ├── stall.rs           # 3-strike identical failure detector
+    ├── scan.rs            # Contract/config lock, attribute scan, and file-size scanner
+    ├── attr_scan.rs       # Multiline #[allow]/#[expect]/#[ignore]/#[cfg(any())] scanner
+    ├── lints_guard.rs     # Cargo.toml root & workspace member [lints] guard
+    ├── rust_lex.rs        # Comment/string-aware Rust line lexer
+    ├── fmt.rs             # rustfmt diff parser
+    ├── clippy.rs          # clippy JSON diagnostic parser
+    ├── test.rs            # cargo-nextest / cargo test + doc-test runner
+    ├── deny.rs            # cargo-deny NDJSON parser
+    ├── mutants.rs         # Smart tracked-diff + untracked-file cargo-mutants runner
+    ├── mutants_targets.rs # Git merge-base diff & untracked source target discovery
+    ├── mutants_parse.rs   # outcomes.json parser
+    ├── unsafe_miri.rs     # Conditional unsafe scan & Miri runner
+    └── optional.rs        # Optional cargo-machete runner
 ```
 
 ---
