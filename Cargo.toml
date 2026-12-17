@@ -2,7 +2,7 @@
 name = "rust-gate"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Deterministic verification and anti-cheat harness for zero-bloat, idiomatic greenfield Rust development."
 license = "MIT"
 repository = "https://github.com/lulushuz/rust-gate"

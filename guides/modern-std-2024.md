@@ -12,7 +12,7 @@ Use modern `std` primitives directly instead of pulling legacy helper crates (`l
 | `#[async_trait]` on internal traits | Native `async fn` in traits / RPITIT (since 1.75) |
 | `#[allow(clippy::...)]` | `#[expect(clippy::..., reason = "...")]` (only if truly unavoidable) |
 | Deep `match` / `if let` pyramids | `let ... else { return ...; };` (since 1.65) |
-| `if let Some(x) = ... && x > 0` | `let`-chains in Edition 2024 (`if let Some(x) = ... && x > 0`) |
+| `if let Some(x) = ... && x > 0` | `let`-chains in Edition 2024 (stabilized in Rust 1.88) |
 
 ### Examples
 ```rust
