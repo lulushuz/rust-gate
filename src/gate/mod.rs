@@ -1,10 +1,22 @@
-//! Verification gate checks and shared diagnostic types.
+//! Verification gate checks, shared diagnostic types, and report orchestration.
 
 pub mod lints_guard;
+pub mod report;
 pub mod rust_lex;
 pub mod scan;
+pub mod stall;
+
+pub use report::{GateReport, GateSummary, finalize_report, render_report_human};
 
 use serde::{Deserialize, Serialize};
+
+/// Overall gate verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStatus {
+    Pass,
+    Fail,
+}
 
 /// Status of an individual verification check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +99,23 @@ impl CheckResult {
             findings,
             truncated: 0,
             install_hint: None,
+        }
+    }
+
+    /// Construct a `Skipped` result with honest install instructions.
+    pub fn skipped(
+        name: impl Into<String>,
+        reason: impl Into<String>,
+        install_hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            status: CheckStatus::Skipped,
+            duration_ms: 0,
+            summary: reason.into(),
+            findings: Vec::new(),
+            truncated: 0,
+            install_hint: Some(install_hint.into()),
         }
     }
 }
