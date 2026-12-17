@@ -1,10 +1,20 @@
 //! Toolchain readiness checks for `rust-gate doctor`.
 
 use std::fmt::Write as _;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::runner;
+
+const PROJECT_CHECK_FILES: &[&str] = &[
+    "Cargo.toml",
+    "rust-gate.toml",
+    "clippy.toml",
+    "deny.toml",
+    "contracts.lock",
+    "AGENTS.md",
+];
 
 /// Readiness state of a single required or optional Rust ecosystem tool.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,11 +27,20 @@ pub struct ToolStatus {
     pub install_hint: String,
 }
 
-/// Aggregate toolchain readiness report.
+/// Presence check for a `rust-gate` project configuration/contract file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFileStatus {
+    pub path: String,
+    pub present: bool,
+}
+
+/// Aggregate toolchain and optional project readiness report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
     pub ok: bool,
     pub tools: Vec<ToolStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_files: Vec<ProjectFileStatus>,
 }
 
 struct ToolSpec {
@@ -110,12 +129,19 @@ const TOOL_SPECS: &[ToolSpec] = &[
 
 /// Probe all required and optional verification tools on the host.
 pub fn run_doctor() -> DoctorReport {
-    evaluate_with(TOOL_SPECS, |program, args| {
+    evaluate_with(TOOL_SPECS, None, |program, args| {
         runner::command_exists(program, args)
     })
 }
 
-fn evaluate_with<F>(specs: &[ToolSpec], mut probe: F) -> DoctorReport
+/// Probe host verification tools and check project readiness files under `root`.
+pub fn run_doctor_in(root: &Path) -> DoctorReport {
+    evaluate_with(TOOL_SPECS, Some(root), |program, args| {
+        runner::command_exists(program, args)
+    })
+}
+
+fn evaluate_with<F>(specs: &[ToolSpec], project_root: Option<&Path>, mut probe: F) -> DoctorReport
 where
     F: FnMut(&str, &[&str]) -> Option<String>,
 {
@@ -134,12 +160,28 @@ where
         })
         .collect();
 
+    let project_files = project_root
+        .map(|root| {
+            PROJECT_CHECK_FILES
+                .iter()
+                .map(|rel| ProjectFileStatus {
+                    path: (*rel).to_owned(),
+                    present: root.join(rel).exists(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let ok = tools
         .iter()
         .filter(|tool| tool.required)
         .all(|tool| tool.installed);
 
-    DoctorReport { ok, tools }
+    DoctorReport {
+        ok,
+        tools,
+        project_files,
+    }
 }
 
 /// Format a human-readable readiness report.
@@ -173,16 +215,26 @@ pub fn render_human(report: &DoctorReport) -> String {
         }
     }
 
+    if !report.project_files.is_empty() {
+        let _ = writeln!(out, "\nproject files:");
+        for pf in &report.project_files {
+            let state = if pf.present { "present" } else { "missing" };
+            let _ = writeln!(out, "  {:<16} {state}", pf.path);
+        }
+    }
+
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn missing_required_tool_marks_report_not_ready() {
-        let report = evaluate_with(TOOL_SPECS, |program, args| {
+        let report = evaluate_with(TOOL_SPECS, None, |program, args| {
             if program == "cargo" && args.first().copied() == Some("clippy") {
                 None
             } else {
@@ -201,7 +253,7 @@ mod tests {
 
     #[test]
     fn missing_optional_tools_keep_report_ready() {
-        let report = evaluate_with(TOOL_SPECS, |program, args| {
+        let report = evaluate_with(TOOL_SPECS, None, |program, args| {
             let is_optional = program == "cargo"
                 && matches!(
                     args.first().copied(),
@@ -218,5 +270,34 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
         let parsed: DoctorReport = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, report);
+    }
+
+    #[test]
+    fn doctor_in_reports_project_file_presence() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rust-gate-doc-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), "").unwrap();
+        fs::write(dir.join("rust-gate.toml"), "").unwrap();
+
+        let report = evaluate_with(TOOL_SPECS, Some(&dir), |_, _| Some("1.0".to_owned()));
+        assert_eq!(report.project_files.len(), PROJECT_CHECK_FILES.len());
+        assert!(
+            report
+                .project_files
+                .iter()
+                .any(|f| f.path == "Cargo.toml" && f.present)
+        );
+        assert!(
+            report
+                .project_files
+                .iter()
+                .any(|f| f.path == "deny.toml" && !f.present)
+        );
+        assert!(render_human(&report).contains("project files:"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
