@@ -346,7 +346,7 @@ mod tests {
         for item in items {
             let docs = get_guides(item.id).unwrap();
             assert_eq!(docs.len(), 1);
-            assert!(!docs[0].content.trim().is_empty());
+            assert_ne!(docs[0].content.trim(), "");
         }
     }
 
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(err_hits.first().unwrap().id, "error-handling");
         let lazy_hits = search_guides("lazylock");
         assert_eq!(lazy_hits.first().unwrap().id, "modern-std-2024");
-        assert!(search_guides("   ").is_empty());
+        assert_eq!(search_guides("   "), Vec::<GuideMatch>::new());
     }
 
     #[test]
