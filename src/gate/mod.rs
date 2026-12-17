@@ -6,6 +6,7 @@ pub mod fmt;
 pub mod lints_guard;
 pub mod mutants;
 pub mod mutants_parse;
+pub mod mutants_targets;
 pub mod optional;
 pub mod report;
 pub mod rust_lex;
