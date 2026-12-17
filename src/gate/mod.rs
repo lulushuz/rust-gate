@@ -1,5 +1,6 @@
 //! Verification gate checks, shared diagnostic types, and report orchestration.
 
+pub mod attr_scan;
 pub mod clippy;
 pub mod deny;
 pub mod fmt;

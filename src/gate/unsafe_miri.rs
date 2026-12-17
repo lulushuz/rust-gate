@@ -97,7 +97,11 @@ pub fn find_unsafe_in_src(root: &Path) -> Result<Vec<String>> {
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        if !(rel_str.starts_with("src/") || rel_str.contains("/src/")) {
+        if !(rel_str.starts_with("src/")
+            || rel_str.contains("/src/")
+            || rel_str == "build.rs"
+            || rel_str.ends_with("/build.rs"))
+        {
             continue;
         }
 
@@ -120,10 +124,11 @@ fn contains_unsafe_keyword(code: &str) -> bool {
     let mut start = 0;
     while let Some(pos) = code[start..].find("unsafe") {
         let abs = start + pos;
+        let is_raw_ident = abs >= 2 && bytes[abs - 2] == b'r' && bytes[abs - 1] == b'#';
         let before_ok = abs == 0 || !is_ident_byte(bytes[abs - 1]);
         let after_idx = abs + kw.len();
         let after_ok = after_idx >= bytes.len() || !is_ident_byte(bytes[after_idx]);
-        if before_ok && after_ok {
+        if !is_raw_ident && before_ok && after_ok {
             return true;
         }
         start = abs + kw.len();
@@ -154,9 +159,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn unsafe_keyword_detection_ignores_identifiers_comments_and_strings() {
+    fn unsafe_keyword_detection_ignores_identifiers_raw_idents_comments_and_strings() {
         assert!(!contains_unsafe_keyword("let unsafe_code = \"forbid\";"));
         assert!(!contains_unsafe_keyword("pub fn my_unsafe_helper() {}"));
+        assert!(!contains_unsafe_keyword("let r#unsafe = 1;"));
         assert!(contains_unsafe_keyword("unsafe { ptr::read(p) }"));
         assert!(contains_unsafe_keyword("pub unsafe fn raw() {}"));
     }

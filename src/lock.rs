@@ -1,16 +1,16 @@
-//! Deterministic SHA-256 lockfile generation and verification for `tests/contracts/`.
+//! Deterministic SHA-256 lockfile generation and verification for contracts and gate configs.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::config::GateConfig;
+use crate::config::{ContractsConfig, GateConfig};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ContractEntry {
@@ -23,6 +23,8 @@ struct LockDocument {
     version: u32,
     #[serde(default)]
     contract: Vec<ContractEntry>,
+    #[serde(default)]
+    protected: Vec<ContractEntry>,
 }
 
 /// Specific integrity mismatch detected against `contracts.lock`.
@@ -44,6 +46,20 @@ pub enum ContractMismatch {
     Unlocked {
         path: String,
     },
+    ConfigModified {
+        path: String,
+        expected: String,
+        actual: String,
+    },
+    ConfigDeleted {
+        path: String,
+    },
+    ConfigUnlocked {
+        path: String,
+    },
+    SymlinkForbidden {
+        path: String,
+    },
 }
 
 /// Result returned by `rust-gate lock` and `rust-gate lock --check`.
@@ -61,46 +77,91 @@ pub fn compute_contract_hashes(
     root: &Path,
     contracts_dir: &str,
 ) -> Result<BTreeMap<String, String>> {
+    let (hashes, symlinks) = scan_contract_dir(root, contracts_dir)?;
+    if let Some(first) = symlinks.first() {
+        bail!("symlink forbidden in contracts directory: {first}");
+    }
+    Ok(hashes)
+}
+
+fn scan_contract_dir(
+    root: &Path,
+    contracts_dir: &str,
+) -> Result<(BTreeMap<String, String>, Vec<String>)> {
     let dir = root.join(contracts_dir);
     let mut hashes = BTreeMap::new();
+    let mut symlinks = Vec::new();
     if !dir.exists() {
-        return Ok(hashes);
+        return Ok((hashes, symlinks));
     }
 
     for entry in WalkDir::new(&dir).sort_by_file_name() {
         let entry = entry.with_context(|| format!("failed to walk {}", dir.display()))?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
         let file_name = entry.file_name().to_string_lossy();
         if file_name.starts_with('.') {
             continue;
         }
-
         let rel = entry
             .path()
             .strip_prefix(root)
             .with_context(|| format!("failed to strip prefix {}", root.display()))?;
         let rel_str = normalize_rel_path(rel);
-        let digest = hash_file(entry.path())?;
-        hashes.insert(rel_str, digest);
+        if entry.file_type().is_symlink() {
+            symlinks.push(rel_str);
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        hashes.insert(rel_str, hash_file(entry.path())?);
     }
-
-    Ok(hashes)
+    Ok((hashes, symlinks))
 }
 
-/// Write `contracts.lock` from the current contents of the contracts directory.
+fn scan_protected_files<'a, I>(
+    root: &Path,
+    paths: I,
+) -> Result<(BTreeMap<String, String>, Vec<String>)>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut hashes = BTreeMap::new();
+    let mut symlinks = Vec::new();
+    for rel in paths {
+        let full = root.join(rel);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            symlinks.push(rel.clone());
+            continue;
+        }
+        if meta.is_file() {
+            hashes.insert(rel.clone(), hash_file(&full)?);
+        }
+    }
+    Ok((hashes, symlinks))
+}
+
+/// Write `contracts.lock` from current contract tests and protected gate configs.
 pub fn write_lockfile(root: &Path, config: &GateConfig) -> Result<LockReport> {
     let hashes = compute_contract_hashes(root, &config.contracts.dir)?;
+    let (prot_hashes, prot_symlinks) =
+        scan_protected_files(root, &config.contracts.protected_files)?;
+    if let Some(first) = prot_symlinks.first() {
+        bail!("symlink forbidden for protected config: {first}");
+    }
     let count = hashes.len();
-    let entries: Vec<ContractEntry> = hashes
-        .into_iter()
-        .map(|(path, sha256)| ContractEntry { path, sha256 })
-        .collect();
+    let to_entries = |m: BTreeMap<String, String>| -> Vec<ContractEntry> {
+        m.into_iter()
+            .map(|(path, sha256)| ContractEntry { path, sha256 })
+            .collect()
+    };
 
     let doc = LockDocument {
-        version: 1,
-        contract: entries,
+        version: 2,
+        contract: to_entries(hashes),
+        protected: to_entries(prot_hashes),
     };
     let serialized =
         toml::to_string_pretty(&doc).context("failed to serialize contracts lockfile")?;
@@ -126,19 +187,50 @@ pub fn write_lockfile(root: &Path, config: &GateConfig) -> Result<LockReport> {
     })
 }
 
-/// Verify all contract files against `contracts.lock`.
+/// Verify all contract files and protected gate configs against `contracts.lock`.
 pub fn verify_lockfile(root: &Path, config: &GateConfig) -> Result<Vec<ContractMismatch>> {
-    let disk = compute_contract_hashes(root, &config.contracts.dir)?;
-    let lock_path = root.join(&config.contracts.lockfile);
+    let mut mismatches = verify_single_lock(root, &config.contracts)?;
+    let default_contracts = ContractsConfig::default();
+    if config.contracts.lockfile != default_contracts.lockfile
+        && root.join(&default_contracts.lockfile).exists()
+    {
+        for m in verify_single_lock(root, &default_contracts)? {
+            if !mismatches.contains(&m) {
+                mismatches.push(m);
+            }
+        }
+    }
+    Ok(mismatches)
+}
+
+fn verify_single_lock(root: &Path, contracts: &ContractsConfig) -> Result<Vec<ContractMismatch>> {
+    let (disk, contract_symlinks) = scan_contract_dir(root, &contracts.dir)?;
+    let lock_path = root.join(&contracts.lockfile);
+    let mut mismatches: Vec<ContractMismatch> = contract_symlinks
+        .into_iter()
+        .map(|path| ContractMismatch::SymlinkForbidden { path })
+        .collect();
 
     if !lock_path.exists() {
-        if disk.is_empty() {
-            return Ok(Vec::new());
+        let (_, prot_symlinks) = scan_protected_files(root, &contracts.protected_files)?;
+        mismatches.extend(
+            prot_symlinks
+                .into_iter()
+                .map(|path| ContractMismatch::SymlinkForbidden { path }),
+        );
+        if !disk.is_empty() {
+            mismatches.push(ContractMismatch::MissingLockfile {
+                lockfile: contracts.lockfile.clone(),
+                file_count: disk.len(),
+            });
         }
-        return Ok(vec![ContractMismatch::MissingLockfile {
-            lockfile: config.contracts.lockfile.clone(),
-            file_count: disk.len(),
-        }]);
+        return Ok(mismatches);
+    }
+    if fs::symlink_metadata(&lock_path)?.file_type().is_symlink() {
+        mismatches.push(ContractMismatch::SymlinkForbidden {
+            path: contracts.lockfile.clone(),
+        });
+        return Ok(mismatches);
     }
 
     let raw = fs::read_to_string(&lock_path)
@@ -146,35 +238,76 @@ pub fn verify_lockfile(root: &Path, config: &GateConfig) -> Result<Vec<ContractM
     let doc: LockDocument =
         toml::from_str(&raw).with_context(|| format!("failed to parse {}", lock_path.display()))?;
 
-    let mut locked = BTreeMap::new();
-    for entry in doc.contract {
-        locked.insert(entry.path, entry.sha256);
+    let mut all_protected: std::collections::BTreeSet<String> =
+        contracts.protected_files.iter().cloned().collect();
+    for entry in &doc.protected {
+        all_protected.insert(entry.path.clone());
     }
+    let (prot_disk, prot_symlinks) = scan_protected_files(root, &all_protected)?;
+    mismatches.extend(
+        prot_symlinks
+            .into_iter()
+            .map(|path| ContractMismatch::SymlinkForbidden { path }),
+    );
 
-    let mut mismatches = Vec::new();
+    compare_entries(&doc.contract, &disk, false, &mut mismatches);
+    compare_entries(&doc.protected, &prot_disk, true, &mut mismatches);
+    Ok(mismatches)
+}
+
+fn compare_entries(
+    locked_list: &[ContractEntry],
+    disk: &BTreeMap<String, String>,
+    is_config: bool,
+    mismatches: &mut Vec<ContractMismatch>,
+) {
+    let mut locked = BTreeMap::new();
+    for entry in locked_list {
+        locked.insert(&entry.path, &entry.sha256);
+    }
     for (path, expected) in &locked {
-        match disk.get(path) {
-            None => mismatches.push(ContractMismatch::Deleted { path: path.clone() }),
-            Some(actual) if actual != expected => mismatches.push(ContractMismatch::Modified {
-                path: path.clone(),
-                expected: expected.clone(),
-                actual: actual.clone(),
+        match disk.get(*path) {
+            None => mismatches.push(if is_config {
+                ContractMismatch::ConfigDeleted {
+                    path: (*path).clone(),
+                }
+            } else {
+                ContractMismatch::Deleted {
+                    path: (*path).clone(),
+                }
+            }),
+            Some(actual) if actual != *expected => mismatches.push(if is_config {
+                ContractMismatch::ConfigModified {
+                    path: (*path).clone(),
+                    expected: (*expected).clone(),
+                    actual: actual.clone(),
+                }
+            } else {
+                ContractMismatch::Modified {
+                    path: (*path).clone(),
+                    expected: (*expected).clone(),
+                    actual: actual.clone(),
+                }
             }),
             Some(_) => {}
         }
     }
-    for path in disk.keys() {
-        if !locked.contains_key(path) {
-            mismatches.push(ContractMismatch::Unlocked { path: path.clone() });
+    if !(is_config && locked.is_empty()) {
+        for path in disk.keys() {
+            if !locked.contains_key(path) {
+                mismatches.push(if is_config {
+                    ContractMismatch::ConfigUnlocked { path: path.clone() }
+                } else {
+                    ContractMismatch::Unlocked { path: path.clone() }
+                });
+            }
         }
     }
-
-    Ok(mismatches)
 }
 
 /// Run lock check and produce a structured report.
 pub fn check_lockfile(root: &Path, config: &GateConfig) -> Result<LockReport> {
-    let disk = compute_contract_hashes(root, &config.contracts.dir)?;
+    let (disk, _) = scan_contract_dir(root, &config.contracts.dir)?;
     let mismatches = verify_lockfile(root, config)?;
     Ok(LockReport {
         mode: "check".to_owned(),
@@ -196,7 +329,6 @@ pub fn render_human(report: &LockReport) -> String {
         );
         return out;
     }
-
     if report.ok {
         let _ = writeln!(
             out,
@@ -205,35 +337,33 @@ pub fn render_human(report: &LockReport) -> String {
         );
         return out;
     }
-
     let _ = writeln!(
         out,
         "Contract verification FAILED ({} mismatch(es)):",
         report.mismatches.len()
     );
     for m in &report.mismatches {
-        match m {
-            ContractMismatch::MissingLockfile {
-                lockfile,
-                file_count,
-            } => {
-                let _ = writeln!(
-                    out,
-                    "  - missing {lockfile} while {file_count} contract file(s) exist"
-                );
-            }
-            ContractMismatch::Modified { path, .. } => {
-                let _ = writeln!(out, "  - modified: {path}");
-            }
-            ContractMismatch::Deleted { path } => {
-                let _ = writeln!(out, "  - deleted: {path}");
-            }
-            ContractMismatch::Unlocked { path } => {
-                let _ = writeln!(out, "  - unlocked: {path}");
-            }
-        }
+        let _ = writeln!(out, "  - {}", format_mismatch(m));
     }
     out
+}
+
+fn format_mismatch(m: &ContractMismatch) -> String {
+    match m {
+        ContractMismatch::MissingLockfile {
+            lockfile,
+            file_count,
+        } => {
+            format!("missing {lockfile} while {file_count} contract file(s) exist")
+        }
+        ContractMismatch::Modified { path, .. } => format!("modified: {path}"),
+        ContractMismatch::Deleted { path } => format!("deleted: {path}"),
+        ContractMismatch::Unlocked { path } => format!("unlocked: {path}"),
+        ContractMismatch::ConfigModified { path, .. } => format!("config tampered: {path}"),
+        ContractMismatch::ConfigDeleted { path } => format!("config deleted: {path}"),
+        ContractMismatch::ConfigUnlocked { path } => format!("config unlocked: {path}"),
+        ContractMismatch::SymlinkForbidden { path } => format!("symlink forbidden: {path}"),
+    }
 }
 
 fn normalize_rel_path(path: &Path) -> String {
@@ -254,77 +384,5 @@ fn hash_file(path: &Path) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_project(label: &str) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("rust-gate-lock-{label}-{nanos}"));
-        fs::create_dir_all(dir.join("tests/contracts")).unwrap();
-        dir
-    }
-
-    #[test]
-    fn clean_write_and_verify_ignores_dotfiles() {
-        let dir = temp_project("clean");
-        let cfg = GateConfig::default();
-        fs::write(dir.join("tests/contracts/.gitkeep"), "").unwrap();
-        fs::write(dir.join("tests/contracts/b.rs"), "#[test] fn b() {}\n").unwrap();
-        fs::write(dir.join("tests/contracts/a.rs"), "#[test] fn a() {}\n").unwrap();
-
-        let written = write_lockfile(&dir, &cfg).unwrap();
-        assert_eq!(written.count, 2);
-        assert!(written.ok);
-
-        let checked = check_lockfile(&dir, &cfg).unwrap();
-        assert!(checked.ok);
-        assert_eq!(checked.mismatches, Vec::<ContractMismatch>::new());
-
-        let lock_text = fs::read_to_string(dir.join(&cfg.contracts.lockfile)).unwrap();
-        let a_pos = lock_text.find("tests/contracts/a.rs").unwrap();
-        let b_pos = lock_text.find("tests/contracts/b.rs").unwrap();
-        assert!(a_pos < b_pos, "entries must be sorted deterministically");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn verify_detects_missing_lockfile_modified_deleted_and_unlocked() {
-        let dir = temp_project("mismatches");
-        let cfg = GateConfig::default();
-        let a_path = dir.join("tests/contracts/a.rs");
-        let b_path = dir.join("tests/contracts/b.rs");
-        fs::write(&a_path, "#[test] fn a() {}\n").unwrap();
-
-        let missing = verify_lockfile(&dir, &cfg).unwrap();
-        assert!(matches!(
-            missing.as_slice(),
-            [ContractMismatch::MissingLockfile { file_count: 1, .. }]
-        ));
-
-        write_lockfile(&dir, &cfg).unwrap();
-
-        fs::write(&a_path, "#[test] fn a() { /* edited */ }\n").unwrap();
-        let modified = verify_lockfile(&dir, &cfg).unwrap();
-        assert!(matches!(
-            modified.as_slice(),
-            [ContractMismatch::Modified { path, .. }] if path == "tests/contracts/a.rs"
-        ));
-
-        fs::remove_file(&a_path).unwrap();
-        fs::write(&b_path, "#[test] fn b() {}\n").unwrap();
-        let mixed = verify_lockfile(&dir, &cfg).unwrap();
-        assert_eq!(mixed.len(), 2);
-        assert!(mixed.iter().any(
-            |m| matches!(m, ContractMismatch::Deleted { path } if path == "tests/contracts/a.rs")
-        ));
-        assert!(mixed.iter().any(
-            |m| matches!(m, ContractMismatch::Unlocked { path } if path == "tests/contracts/b.rs")
-        ));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "lock_tests.rs"]
+mod tests;

@@ -74,7 +74,7 @@ pub fn detect_project_kind(root: &Path) -> Result<ProjectKind> {
     }
 }
 
-/// Scaffold `rust-gate` configuration, templates, strict lints, and initial lockfile.
+/// Scaffold `rust-gate` configuration, templates, strict lints, `.gitignore`, and lockfile.
 pub fn run_init(root: &Path, force: bool) -> Result<InitReport> {
     let kind = detect_project_kind(root)?;
     let mut created = Vec::new();
@@ -114,6 +114,8 @@ pub fn run_init(root: &Path, force: bool) -> Result<InitReport> {
         )?;
     }
 
+    ensure_gitignore_state(root, &mut created, &mut updated, &mut skipped)?;
+
     if inject_manifest_lints(root, kind, force)? {
         updated.push("Cargo.toml".to_owned());
     } else {
@@ -122,13 +124,17 @@ pub fn run_init(root: &Path, force: bool) -> Result<InitReport> {
 
     let cfg = GateConfig::load(root)?;
     let lock_path = root.join(&cfg.contracts.lockfile);
-    let locked_contracts = if !lock_path.exists() || force {
+    let lock_existed = lock_path.exists();
+    let locked_contracts = if !lock_existed || force {
         let report = lock::write_lockfile(root, &cfg)?;
-        if lock_path.exists() && !created.contains(&cfg.contracts.lockfile) {
+        if lock_existed {
+            updated.push(cfg.contracts.lockfile.clone());
+        } else {
             created.push(cfg.contracts.lockfile.clone());
         }
         report.count
     } else {
+        skipped.push(cfg.contracts.lockfile.clone());
         lock::check_lockfile(root, &cfg)?.count
     };
 
@@ -140,6 +146,43 @@ pub fn run_init(root: &Path, force: bool) -> Result<InitReport> {
         lockfile: cfg.contracts.lockfile,
         locked_contracts,
     })
+}
+
+fn ensure_gitignore_state(
+    root: &Path,
+    created: &mut Vec<String>,
+    updated: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> Result<()> {
+    let path = root.join(".gitignore");
+    if !path.exists() {
+        fs::write(&path, ".rust-gate/\n")
+            .with_context(|| format!("failed to write {}", path.display()))?;
+        created.push(".gitignore".to_owned());
+        return Ok(());
+    }
+
+    let raw =
+        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let already_ignored = raw.lines().any(|line| {
+        matches!(
+            line.trim(),
+            ".rust-gate/" | ".rust-gate" | "/.rust-gate/" | "/.rust-gate"
+        )
+    });
+    if already_ignored {
+        skipped.push(".gitignore (.rust-gate/ already ignored)".to_owned());
+        return Ok(());
+    }
+
+    let mut next = raw;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(".rust-gate/\n");
+    fs::write(&path, next).with_context(|| format!("failed to write {}", path.display()))?;
+    updated.push(".gitignore".to_owned());
+    Ok(())
 }
 
 fn write_template(
@@ -211,6 +254,14 @@ fn inject_manifest_lints(root: &Path, kind: ProjectKind, force: bool) -> Result<
         "missing_errors_doc",
         "missing_panics_doc",
         "must_use_candidate",
+        "too_many_lines",
+        "similar_names",
+        "items_after_statements",
+        "cast_possible_truncation",
+        "cast_precision_loss",
+        "cast_sign_loss",
+        "doc_markdown",
+        "return_self_not_must_use",
     ] {
         changed |= set_str_lint(clippy_table, allowed, "allow", false);
     }
@@ -286,92 +337,5 @@ pub fn render_human(report: &InitReport) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    fn temp_crate(label: &str, manifest: &str, files: &[&str]) -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("rust-gate-init-{label}-{nanos}"));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-        for rel in files {
-            let p = dir.join(rel);
-            fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, "").unwrap();
-        }
-        dir
-    }
-
-    #[test]
-    fn initializes_bin_project_preserving_comments_and_respecting_force() {
-        let manifest = "# Keep this comment\n[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-        let dir = temp_crate("bin", manifest, &["src/main.rs"]);
-
-        let first = run_init(&dir, false).unwrap();
-        assert_eq!(first.project_kind, ProjectKind::Bin);
-        assert!(first.created.contains(&"AGENTS.md".to_owned()));
-        assert!(first.created.contains(&"rust-gate.toml".to_owned()));
-        assert!(first.created.contains(&"clippy.toml".to_owned()));
-        assert!(first.created.contains(&"deny.toml".to_owned()));
-        assert!(first.updated.contains(&"Cargo.toml".to_owned()));
-        assert!(dir.join("contracts.lock").exists());
-
-        let updated_toml = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
-        assert!(updated_toml.contains("# Keep this comment"));
-        assert!(updated_toml.contains("unsafe_code = \"forbid\""));
-        assert!(updated_toml.contains("unwrap_used = \"deny\""));
-
-        fs::write(dir.join("AGENTS.md"), "custom").unwrap();
-        let second = run_init(&dir, false).unwrap();
-        assert!(second.skipped.contains(&"AGENTS.md".to_owned()));
-        assert_eq!(fs::read_to_string(dir.join("AGENTS.md")).unwrap(), "custom");
-
-        let forced = run_init(&dir, true).unwrap();
-        assert!(forced.updated.contains(&"AGENTS.md".to_owned()));
-        assert!(
-            fs::read_to_string(dir.join("AGENTS.md"))
-                .unwrap()
-                .contains("Agent Constitution")
-        );
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn detects_lib_bin_lib_and_workspace_and_injects_workspace_lints() {
-        let lib_dir = temp_crate(
-            "lib",
-            "[package]\nname = \"l\"\nversion = \"0.1.0\"\n",
-            &["src/lib.rs"],
-        );
-        assert_eq!(detect_project_kind(&lib_dir).unwrap(), ProjectKind::Lib);
-        let _ = fs::remove_dir_all(&lib_dir);
-
-        let both_dir = temp_crate(
-            "both",
-            "[package]\nname = \"b\"\nversion = \"0.1.0\"\n",
-            &["src/lib.rs", "src/main.rs"],
-        );
-        assert_eq!(
-            detect_project_kind(&both_dir).unwrap(),
-            ProjectKind::BinAndLib
-        );
-        let _ = fs::remove_dir_all(&both_dir);
-
-        let ws_dir = temp_crate(
-            "ws",
-            "[workspace]\nmembers = [\"crates/a\"]\nresolver = \"2\"\n",
-            &[],
-        );
-        let report = run_init(&ws_dir, false).unwrap();
-        assert_eq!(report.project_kind, ProjectKind::Workspace);
-        let ws_toml = fs::read_to_string(ws_dir.join("Cargo.toml")).unwrap();
-        assert!(ws_toml.contains("[workspace.lints.rust]"));
-        assert!(ws_toml.contains("[workspace.lints.clippy]"));
-        let _ = fs::remove_dir_all(&ws_dir);
-    }
-}
+#[path = "init_tests.rs"]
+mod tests;

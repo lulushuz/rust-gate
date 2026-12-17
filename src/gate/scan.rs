@@ -9,8 +9,7 @@ use anyhow::{Context, Result};
 use walkdir::WalkDir;
 
 use crate::config::GateConfig;
-use crate::gate::rust_lex::{LexState, lex_rust_line};
-use crate::gate::{CheckResult, CheckStatus, Finding, Severity, lints_guard};
+use crate::gate::{CheckResult, CheckStatus, Finding, Severity, attr_scan, lints_guard};
 use crate::lock::{self, ContractMismatch};
 
 /// Run all zero-compile anti-cheat checks and return a `CheckResult`.
@@ -77,6 +76,43 @@ fn check_contracts(root: &Path, config: &GateConfig, findings: &mut Vec<Finding>
                 message: "New contract file is not recorded in contracts.lock".to_owned(),
                 hint: Some("Ask a human to review and run `rust-gate lock`.".to_owned()),
             },
+            ContractMismatch::ConfigModified { path, .. } => Finding {
+                rule: "config-tampered".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config hash mismatch with contracts.lock".to_owned(),
+                hint: Some(
+                    "Revert unauthorized gate config edits or ask a human to run `rust-gate lock`."
+                        .to_owned(),
+                ),
+            },
+            ContractMismatch::ConfigDeleted { path } => Finding {
+                rule: "config-deleted".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config was deleted".to_owned(),
+                hint: Some(
+                    "Restore the config file or ask a human to run `rust-gate lock`.".to_owned(),
+                ),
+            },
+            ContractMismatch::ConfigUnlocked { path } => Finding {
+                rule: "config-unlocked".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config is not recorded in contracts.lock".to_owned(),
+                hint: Some("Ask a human to review and run `rust-gate lock`.".to_owned()),
+            },
+            ContractMismatch::SymlinkForbidden { path } => Finding {
+                rule: "contract-symlink-forbidden".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Symlinks are forbidden for contracts and protected gate configs".to_owned(),
+                hint: Some("Replace the symlink with a regular file.".to_owned()),
+            },
         };
         findings.push(finding);
     }
@@ -91,29 +127,46 @@ fn check_rs_files(root: &Path, config: &GateConfig, findings: &mut Vec<Finding>)
 
     for entry in walker {
         let entry = entry.with_context(|| format!("failed to walk {}", root.display()))?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
         if entry.path().extension().and_then(|e| e.to_str()) != Some("rs") {
             continue;
         }
-
         let rel = entry
             .path()
             .strip_prefix(root)
             .with_context(|| format!("failed to strip prefix {}", root.display()))?;
         let rel_str = normalize_rel(rel);
 
+        if entry.file_type().is_symlink() {
+            findings.push(Finding {
+                rule: "source-symlink-forbidden".to_owned(),
+                severity: Severity::Error,
+                file: Some(rel_str),
+                line: None,
+                message: "Symlinked `.rs` source/test files are forbidden".to_owned(),
+                hint: Some("Replace the symlink with a regular `.rs` file.".to_owned()),
+            });
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+
         let content = fs::read_to_string(entry.path())
             .with_context(|| format!("failed to read {}", entry.path().display()))?;
 
-        if config.scan.forbid_unjustified_ignore
-            && (rel_str.starts_with("src/")
-                || rel_str.starts_with("tests/")
-                || rel_str.contains("/src/")
-                || rel_str.contains("/tests/"))
-        {
-            scan_unjustified_ignores(&rel_str, &content, &config.scan.ignore_marker, findings);
+        let is_code_dir = rel_str.starts_with("src/")
+            || rel_str.starts_with("tests/")
+            || rel_str.contains("/src/")
+            || rel_str.contains("/tests/")
+            || rel_str == "build.rs";
+        if is_code_dir {
+            attr_scan::scan_attributes(
+                &rel_str,
+                &content,
+                &config.scan.ignore_marker,
+                config.scan.forbid_unjustified_ignore,
+                findings,
+            );
         }
 
         let is_src_file = rel_str.starts_with("src/") || rel_str.contains("/src/");
@@ -187,73 +240,6 @@ fn is_exempt(rel_path: &str, patterns: &[String]) -> bool {
             rel_path == pat
         }
     })
-}
-
-fn scan_unjustified_ignores(
-    rel_path: &str,
-    content: &str,
-    marker: &str,
-    findings: &mut Vec<Finding>,
-) {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut state = LexState::default();
-    let mut parsed = Vec::with_capacity(lines.len());
-    for raw in &lines {
-        parsed.push(lex_rust_line(raw, &mut state));
-    }
-
-    for (idx, (code, comment)) in parsed.iter().enumerate() {
-        if !has_ignore_attr(code) {
-            continue;
-        }
-        let justified_here = comment.contains(marker);
-        let justified_above = has_marker_in_item_header(&lines, &parsed, idx, marker);
-        if !justified_here && !justified_above {
-            findings.push(Finding {
-                rule: "unjustified-ignore".to_owned(),
-                severity: Severity::Error,
-                file: Some(rel_path.to_owned()),
-                line: Some(idx + 1),
-                message: format!(
-                    "`#[ignore]` used without `{marker} <reason>` justification comment"
-                ),
-                hint: Some(format!(
-                    "Remove `#[ignore]` and fix the test, or document approval with `// {marker} <reason>`."
-                )),
-            });
-        }
-    }
-}
-
-fn has_marker_in_item_header(
-    raw_lines: &[&str],
-    parsed: &[(String, String)],
-    idx: usize,
-    marker: &str,
-) -> bool {
-    let mut j = idx;
-    while j > 0 {
-        j -= 1;
-        let trimmed_raw = raw_lines[j].trim();
-        if trimmed_raw.is_empty() {
-            continue;
-        }
-        let (code, comment) = &parsed[j];
-        if comment.contains(marker) {
-            return true;
-        }
-        let trimmed_code = code.trim();
-        if trimmed_code.is_empty() || trimmed_code.starts_with("#[") {
-            continue;
-        }
-        break;
-    }
-    false
-}
-
-fn has_ignore_attr(code: &str) -> bool {
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.contains("#[ignore]") || compact.contains("#[ignore=")
 }
 
 fn normalize_rel(path: &Path) -> String {
@@ -346,25 +332,21 @@ mod tests {
         let mut cfg = GateConfig::load(&dir).unwrap();
         lock::write_lockfile(&dir, &cfg).unwrap();
 
-        // 1. Tamper contract
         fs::write(
             dir.join("tests/contracts/c.rs"),
             "#[test] fn tampered() {}\n",
         )
         .unwrap();
-        // 2. Weaken Cargo.toml lints
         let manifest = fs::read_to_string(dir.join("Cargo.toml"))
             .unwrap()
             .replace("unwrap_used = \"deny\"", "unwrap_used = \"allow\"");
         fs::write(dir.join("Cargo.toml"), manifest).unwrap();
-        // 3. Add unjustified #[ignore] and justified #[ignore]
         fs::create_dir_all(dir.join("tests")).unwrap();
         fs::write(
             dir.join("tests/t.rs"),
             "#[test]\n#[ignore]\nfn bad() {}\n// gate-allow: needs docker\n#[test]\n#[ignore]\nfn ok() {}\n",
         )
         .unwrap();
-        // 4. Add bloated file (using lower thresholds for fast test)
         cfg.files.warn_lines = 5;
         cfg.files.fail_lines = 10;
         let big = "pub fn x() {}\n".repeat(12);
@@ -382,6 +364,13 @@ mod tests {
             res.findings
                 .iter()
                 .filter(|f| f.rule == "unjustified-ignore")
+                .count(),
+            1
+        );
+        assert_eq!(
+            res.findings
+                .iter()
+                .filter(|f| f.rule == "justified-ignore-audit")
                 .count(),
             1
         );
