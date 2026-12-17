@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::config::GateConfig;
-use crate::gate::{CheckResult, CheckStatus, GateStatus, stall};
+use crate::gate::{CheckResult, CheckStatus, GateStatus, Severity, stall};
 
 /// Counts of check outcomes across a gate run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,11 @@ pub fn finalize_report(
 ) -> Result<GateReport> {
     let limit = config.gate.max_findings_per_check.max(1);
     for check in &mut checks {
+        check.findings.sort_by_key(|f| match f.severity {
+            Severity::Error => 0u8,
+            Severity::Warning => 1,
+            Severity::Info => 2,
+        });
         if check.findings.len() > limit {
             check.truncated = check.findings.len() - limit;
             check.findings.truncate(limit);
@@ -294,6 +299,42 @@ mod tests {
         let strict = finalize_report(&dir, &cfg, "deep", true, checks).unwrap();
         assert_eq!(strict.status, GateStatus::Fail);
         assert!(strict.next.contains("Strict mode failed"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prioritizes_errors_over_warnings_before_truncation() {
+        let dir = temp_dir("severity_sort");
+        let mut cfg = GateConfig::default();
+        cfg.gate.max_findings_per_check = 5;
+
+        let mut findings: Vec<Finding> = (1..=10)
+            .map(|i| Finding {
+                rule: "pedantic".to_owned(),
+                severity: Severity::Warning,
+                file: Some("src/lib.rs".to_owned()),
+                line: Some(i),
+                message: format!("warning {i}"),
+                hint: None,
+            })
+            .collect();
+        findings.push(Finding {
+            rule: "E0308".to_owned(),
+            severity: Severity::Error,
+            file: Some("src/main.rs".to_owned()),
+            line: Some(99),
+            message: "mismatched types".to_owned(),
+            hint: None,
+        });
+
+        let checks = vec![CheckResult::from_findings("clippy", 10, "ok", findings)];
+        let report = finalize_report(&dir, &cfg, "check", false, checks).unwrap();
+        assert_eq!(report.status, GateStatus::Fail);
+        assert_eq!(report.checks[0].findings.len(), 5);
+        assert_eq!(report.checks[0].truncated, 6);
+        assert_eq!(report.checks[0].findings[0].severity, Severity::Error);
+        assert_eq!(report.checks[0].findings[0].rule, "E0308");
+        assert!(report.next.contains("mismatched types"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

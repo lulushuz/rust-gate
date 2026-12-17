@@ -56,12 +56,13 @@ pub fn run_fmt(root: &Path) -> Result<CheckResult> {
 }
 
 fn parse_fmt_diff(root: &Path, stdout: &str) -> Vec<Finding> {
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut files: BTreeSet<(String, Option<usize>)> = BTreeSet::new();
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("Diff in ") {
             let trimmed = rest.trim_end_matches(':').trim();
             if let Some((path_part, line_part)) = parse_diff_location(trimmed) {
-                let rel = normalize_diff_path(root, path_part);
+                let rel = normalize_diff_path(root, &canon_root, path_part);
                 files.insert((rel, line_part));
             }
         }
@@ -99,16 +100,28 @@ fn parse_diff_location(text: &str) -> Option<(&str, Option<usize>)> {
     }
 }
 
-fn normalize_diff_path(root: &Path, raw: &str) -> String {
+fn normalize_diff_path(root: &Path, canon_root: &Path, raw: &str) -> String {
     let p = Path::new(raw);
-    if let Ok(rel) = p.strip_prefix(root) {
-        return rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
+    if let Some(rel) = p
+        .strip_prefix(root)
+        .ok()
+        .or_else(|| p.strip_prefix(canon_root).ok())
+    {
+        return forward_slash_rel(rel);
+    }
+    if let Ok(cp) = std::fs::canonicalize(p)
+        && let Ok(rel) = cp.strip_prefix(canon_root)
+    {
+        return forward_slash_rel(rel);
     }
     raw.to_owned()
+}
+
+fn forward_slash_rel(rel: &Path) -> String {
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 #[cfg(test)]
@@ -133,5 +146,15 @@ Diff in /tmp/my-repo/src/lib.rs:3:
         assert_eq!(findings[0].line, Some(3));
         assert_eq!(findings[1].file.as_deref(), Some("src/main.rs"));
         assert_eq!(findings[1].line, Some(12));
+    }
+
+    #[test]
+    fn strips_canonical_root_when_given_relative_dot_path() {
+        let cwd = std::env::current_dir().unwrap();
+        let abs = cwd.join("src/main.rs");
+        let sample = format!("Diff in {}:\n", abs.display());
+        let findings = parse_fmt_diff(Path::new("."), &sample);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].file.as_deref(), Some("src/main.rs"));
     }
 }
