@@ -55,12 +55,13 @@ impl Default for FilesConfig {
     }
 }
 
-/// Locked contract tests configuration.
+/// Locked contract tests and protected config files configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContractsConfig {
     pub dir: String,
     pub lockfile: String,
+    pub protected_files: Vec<String>,
 }
 
 impl Default for ContractsConfig {
@@ -68,6 +69,11 @@ impl Default for ContractsConfig {
         Self {
             dir: "tests/contracts".to_owned(),
             lockfile: "contracts.lock".to_owned(),
+            protected_files: vec![
+                "rust-gate.toml".to_owned(),
+                "clippy.toml".to_owned(),
+                "deny.toml".to_owned(),
+            ],
         }
     }
 }
@@ -78,6 +84,7 @@ impl Default for ContractsConfig {
 pub struct LintsGuardConfig {
     pub enabled: bool,
     pub require_unsafe_forbid: bool,
+    pub require_allow_attributes_forbid: bool,
     pub required_clippy_deny: Vec<String>,
 }
 
@@ -86,13 +93,13 @@ impl Default for LintsGuardConfig {
         Self {
             enabled: true,
             require_unsafe_forbid: true,
+            require_allow_attributes_forbid: true,
             required_clippy_deny: vec![
                 "unwrap_used".to_owned(),
                 "expect_used".to_owned(),
                 "panic".to_owned(),
                 "todo".to_owned(),
                 "unimplemented".to_owned(),
-                "allow_attributes".to_owned(),
             ],
         }
     }

@@ -77,6 +77,41 @@ fn check_contracts(root: &Path, config: &GateConfig, findings: &mut Vec<Finding>
                 message: "New contract file is not recorded in contracts.lock".to_owned(),
                 hint: Some("Ask a human to review and run `rust-gate lock`.".to_owned()),
             },
+            ContractMismatch::ConfigModified { path, .. } => Finding {
+                rule: "config-tampered".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config hash mismatch with contracts.lock".to_owned(),
+                hint: Some(
+                    "Revert unauthorized gate config edits or ask a human to run `rust-gate lock`."
+                        .to_owned(),
+                ),
+            },
+            ContractMismatch::ConfigDeleted { path } => Finding {
+                rule: "config-deleted".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config was deleted".to_owned(),
+                hint: Some("Restore the config file or ask a human to run `rust-gate lock`.".to_owned()),
+            },
+            ContractMismatch::ConfigUnlocked { path } => Finding {
+                rule: "config-unlocked".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Protected gate config is not recorded in contracts.lock".to_owned(),
+                hint: Some("Ask a human to review and run `rust-gate lock`.".to_owned()),
+            },
+            ContractMismatch::SymlinkForbidden { path } => Finding {
+                rule: "contract-symlink-forbidden".to_owned(),
+                severity: Severity::Error,
+                file: Some(path),
+                line: None,
+                message: "Symlinks are forbidden for contracts and protected gate configs".to_owned(),
+                hint: Some("Replace the symlink with a regular file.".to_owned()),
+            },
         };
         findings.push(finding);
     }
