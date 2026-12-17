@@ -47,6 +47,15 @@ All commands support `--json` for concise agent consumption (bounded findings pe
 
 ---
 
+## Agent Skill & Contract Tests
+
+- **Coding Agent Skill:** Copy [`skills/rust-gate/SKILL.md`](skills/rust-gate/SKILL.md) into your agent's skill directory so it automatically runs `doctor`, `guide`, `check`, and `deep`:
+  - **Claude Code:** `~/.claude/skills/rust-gate/SKILL.md` (or `.claude/skills/rust-gate/SKILL.md`)
+  - **Cursor / Codex / Antigravity:** `.agents/skills/rust-gate/SKILL.md` (or global `~/.agents/skills/rust-gate/SKILL.md`)
+- **Contract Test Discovery:** Cargo only auto-runs `tests/*.rs` and `tests/<dir>/main.rs`. Put your locked contract test entry point at `tests/contracts/main.rs` and declare submodules via `mod <name>;` inside it, then ask a human to lock them with `rust-gate lock`.
+
+---
+
 ## Architecture
 
 ```text
