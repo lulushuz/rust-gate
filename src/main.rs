@@ -188,7 +188,22 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::SUCCESS
             })
         }
-        Commands::Check { path, .. } | Commands::Deep { path, .. } => {
+        Commands::Check { path, json, strict } => {
+            let root = rust_gate::resolve_root(path)?;
+            let cfg = rust_gate::config::GateConfig::load(&root)?;
+            let report = rust_gate::gate::run_check(&root, &cfg, strict)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", rust_gate::gate::render_report_human(&report));
+            }
+            Ok(if report.status == rust_gate::gate::GateStatus::Pass {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
+        Commands::Deep { path, .. } => {
             let root = rust_gate::resolve_root(path)?;
             println!("rust-gate command scaffolded for {}", root.display());
             Ok(ExitCode::SUCCESS)

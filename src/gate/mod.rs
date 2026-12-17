@@ -1,14 +1,33 @@
 //! Verification gate checks, shared diagnostic types, and report orchestration.
 
+pub mod clippy;
+pub mod fmt;
 pub mod lints_guard;
 pub mod report;
 pub mod rust_lex;
 pub mod scan;
 pub mod stall;
+pub mod test;
 
 pub use report::{GateReport, GateSummary, finalize_report, render_report_human};
 
+use std::path::Path;
+
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+use crate::config::GateConfig;
+
+/// Run the fast verification gate (`scan` -> `fmt` -> `clippy` -> `test`).
+pub fn run_check(root: &Path, config: &GateConfig, strict: bool) -> Result<GateReport> {
+    let checks = vec![
+        scan::run_scan(root, config)?,
+        fmt::run_fmt(root)?,
+        clippy::run_clippy(root)?,
+        test::run_tests(root)?,
+    ];
+    finalize_report(root, config, "check", strict, checks)
+}
 
 /// Overall gate verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
