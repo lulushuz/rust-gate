@@ -34,6 +34,58 @@ pub fn run_check(root: &Path, config: &GateConfig, strict: bool) -> Result<GateR
     finalize_report(root, config, "check", strict, checks)
 }
 
+/// Run the deep verification gate (`check` + `deny` + `mutants` + `miri` + `machete`).
+pub fn run_deep(
+    root: &Path,
+    config: &GateConfig,
+    strict: bool,
+    all_mutants: bool,
+) -> Result<GateReport> {
+    let scan_res = scan::run_scan(root, config)?;
+    let fmt_res = fmt::run_fmt(root)?;
+    let clippy_res = clippy::run_clippy(root)?;
+    let test_res = test::run_tests(root)?;
+    let deny_res = deny::run_deny(root)?;
+
+    let baseline_broken =
+        clippy_res.status == CheckStatus::Fail || test_res.status == CheckStatus::Fail;
+    let mutants_res = if baseline_broken {
+        CheckResult::from_findings(
+            "mutants",
+            0,
+            "skipped",
+            vec![Finding {
+                rule: "mutants-blocked".to_owned(),
+                severity: Severity::Error,
+                file: None,
+                line: None,
+                message: "Mutation testing blocked because clippy/test baseline failed".to_owned(),
+                hint: Some(
+                    "Fix clippy and test failures first, then re-run `rust-gate deep --json`."
+                        .to_owned(),
+                ),
+            }],
+        )
+    } else {
+        mutants::run_mutants(root, config, all_mutants)?
+    };
+
+    let miri_res = unsafe_miri::run_unsafe_miri(root)?;
+    let machete_res = optional::run_machete(root)?;
+
+    let checks = vec![
+        scan_res,
+        fmt_res,
+        clippy_res,
+        test_res,
+        deny_res,
+        mutants_res,
+        miri_res,
+        machete_res,
+    ];
+    finalize_report(root, config, "deep", strict, checks)
+}
+
 /// Overall gate verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
