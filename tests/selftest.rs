@@ -28,7 +28,7 @@ impl TempProject {
         fs::create_dir_all(root.join("src")).unwrap();
         fs::write(
             root.join("Cargo.toml"),
-            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\nlicense = \"MIT\"\n",
         )
         .unwrap();
         fs::write(
@@ -222,4 +222,110 @@ fn selftest_catches_unwrap_via_clippy_and_detects_three_strike_stall() {
             assert!(report["next"].as_str().unwrap().contains("STALL DETECTED"));
         }
     }
+}
+
+#[test]
+fn selftest_strict_mode_honesty_on_check_and_deep() {
+    let proj = TempProject::new("strict");
+    proj.init();
+
+    let (check_ok, check_report) = proj.run_gate_json(&["check", "--strict", "--json"]);
+    assert!(check_ok, "check --strict failed: {check_report}");
+    assert_eq!(check_report["summary"]["skipped"], 0);
+
+    let (deep_ok, deep_report) = proj.run_gate_json(&["deep", "--json"]);
+    assert!(deep_ok, "non-strict deep failed: {deep_report}");
+
+    let skipped = deep_report["summary"]["skipped"].as_u64().unwrap();
+    let (strict_ok, strict_report) = proj.run_gate_json(&["deep", "--strict", "--json"]);
+    if skipped > 0 {
+        assert!(!strict_ok, "strict mode must fail when checks are skipped");
+        assert!(
+            strict_report["next"]
+                .as_str()
+                .unwrap()
+                .contains("Strict mode failed")
+        );
+    } else {
+        assert!(strict_ok);
+    }
+}
+
+#[test]
+fn selftest_deep_catches_surviving_mutant_in_untracked_greenfield_file() {
+    let proj = TempProject::new("greenfield_mutants");
+    proj.init();
+
+    // Initialize git repo and commit scaffolding, leaving src/lib.rs UNTRACKED.
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(proj.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+
+    // Generate Cargo.lock before committing baseline scaffold.
+    let gen_lock = Command::new("cargo")
+        .args(["generate-lockfile"])
+        .current_dir(proj.path())
+        .output()
+        .unwrap();
+    assert!(gen_lock.status.success());
+
+    git(&[
+        "add",
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-gate.toml",
+        "clippy.toml",
+        "deny.toml",
+        "AGENTS.md",
+        "contracts.lock",
+    ]);
+    git(&["commit", "-m", "baseline scaffold"]);
+
+    // Weak test in untracked src/lib.rs: executes `add` without asserting output.
+    fs::write(
+        proj.path().join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn weak_smoke() {\n        let _ = add(0, 0);\n    }\n}\n",
+    )
+    .unwrap();
+
+    let (ok_weak, report_weak) = proj.run_gate_json(&["deep", "--json"]);
+    let mutants_weak = find_check(&report_weak, "mutants");
+    if mutants_weak["status"] == "skipped" {
+        // Optional tool absent on host; skip mutation assertion honestly.
+        return;
+    }
+
+    assert!(
+        !ok_weak,
+        "expected weak greenfield test to fail mutants: {report_weak}"
+    );
+    assert_eq!(mutants_weak["status"], "fail");
+    assert!(has_rule(mutants_weak, "mutant-survived"));
+
+    // Replace with real boundary assertions that kill all mutants.
+    fs::write(
+        proj.path().join("src/lib.rs"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn kills_mutants() {\n        assert_eq!(add(2, 3), 5);\n        assert_eq!(add(-1, 4), 3);\n    }\n}\n",
+    )
+    .unwrap();
+
+    let (ok_strong, report_strong) = proj.run_gate_json(&["deep", "--json"]);
+    assert!(
+        ok_strong,
+        "expected strong tests to pass deep: {report_strong}"
+    );
+    assert_eq!(find_check(&report_strong, "mutants")["status"], "pass");
 }
