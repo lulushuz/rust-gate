@@ -1,0 +1,27 @@
+name: rust-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deep-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install verification tools
+        run: |
+          cargo install --locked cargo-deny cargo-mutants cargo-nextest
+          cargo install --locked rust-gate
+      - name: Run strict deep gate
+        run: rust-gate deep --strict --json
