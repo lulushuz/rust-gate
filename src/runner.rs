@@ -29,8 +29,8 @@ pub fn run_cmd_env(
     envs: &[(&str, &str)],
 ) -> Result<CmdOutput> {
     let start = Instant::now();
-    let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(cwd);
+    let mut cmd = build_command(program, args);
+    cmd.current_dir(cwd);
     for &(key, val) in envs {
         cmd.env(key, val);
     }
@@ -51,13 +51,24 @@ pub fn run_cmd_env(
 
 /// Probe whether a command succeeds and return its first trimmed output line.
 pub fn command_exists(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
+    let output = build_command(program, args).output().ok()?;
     if !output.status.success() {
         return None;
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     first_non_empty_line(&stdout).or_else(|| first_non_empty_line(&stderr))
+}
+
+fn build_command(program: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    if program == "cargo" {
+        // Clear outer `cargo run` / `cargo test` package context so cargo subcommands
+        // like `cargo-machete` properly detect `cargo <subcommand>` invocation.
+        cmd.env_remove("CARGO_PKG_NAME");
+    }
+    cmd
 }
 
 fn first_non_empty_line(text: &str) -> Option<String> {
@@ -93,5 +104,22 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let err = run_cmd("definitely-nonexistent-rust-gate-bin-xyz", &[], &cwd).unwrap_err();
         assert!(format!("{err:#}").contains("failed to execute"));
+    }
+
+    #[test]
+    fn cargo_commands_clear_inherited_cargo_pkg_name() {
+        let cargo_cmd = build_command("cargo", &["machete", "--version"]);
+        assert!(
+            cargo_cmd
+                .get_envs()
+                .any(|(k, v)| k == "CARGO_PKG_NAME" && v.is_none())
+        );
+
+        let other_cmd = build_command("rustc", &["--version"]);
+        assert!(
+            !other_cmd
+                .get_envs()
+                .any(|(k, v)| k == "CARGO_PKG_NAME" && v.is_none())
+        );
     }
 }
