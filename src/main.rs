@@ -144,8 +144,26 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
+        Commands::Lock { path, check, json } => {
+            let root = rust_gate::resolve_root(path)?;
+            let cfg = rust_gate::config::GateConfig::load(&root)?;
+            let report = if check {
+                rust_gate::lock::check_lockfile(&root, &cfg)?
+            } else {
+                rust_gate::lock::write_lockfile(&root, &cfg)?
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", rust_gate::lock::render_human(&report));
+            }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
         Commands::Init { path, .. }
-        | Commands::Lock { path, .. }
         | Commands::Scan { path, .. }
         | Commands::Check { path, .. }
         | Commands::Deep { path, .. } => {

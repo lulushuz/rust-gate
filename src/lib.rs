@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod doctor;
+pub mod lock;
 pub mod runner;
 
 use std::path::PathBuf;
