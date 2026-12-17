@@ -144,6 +144,16 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
+        Commands::Init { path, force, json } => {
+            let root = rust_gate::resolve_root(path)?;
+            let report = rust_gate::init::run_init(&root, force)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", rust_gate::init::render_human(&report));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Lock { path, check, json } => {
             let root = rust_gate::resolve_root(path)?;
             let cfg = rust_gate::config::GateConfig::load(&root)?;
@@ -163,8 +173,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::from(1)
             })
         }
-        Commands::Init { path, .. }
-        | Commands::Scan { path, .. }
+        Commands::Scan { path, .. }
         | Commands::Check { path, .. }
         | Commands::Deep { path, .. } => {
             let root = rust_gate::resolve_root(path)?;
