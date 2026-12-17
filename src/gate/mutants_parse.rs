@@ -98,6 +98,25 @@ pub fn parse_outcomes_json(raw: &str) -> Result<MutantStats> {
     let mut stats = MutantStats::default();
 
     for entry in doc.outcomes {
+        if entry.scenario.as_str() == Some("Baseline") {
+            if entry.summary != "Success" {
+                stats.findings.push(Finding {
+                    rule: "mutants-baseline-failed".to_owned(),
+                    severity: Severity::Error,
+                    file: None,
+                    line: None,
+                    message: format!(
+                        "cargo-mutants baseline failed with outcome `{}`",
+                        entry.summary
+                    ),
+                    hint: Some(
+                        "Ensure `cargo test` builds and passes cleanly in a fresh checkout before running `rust-gate deep`."
+                            .to_owned(),
+                    ),
+                });
+            }
+            continue;
+        }
         match entry.summary.as_str() {
             "CaughtMutant" => stats.caught += 1,
             "Unviable" => stats.unviable += 1,
@@ -184,5 +203,24 @@ mod tests {
         assert_eq!(stats.findings[0].line, Some(14));
         assert!(stats.findings[0].message.contains("`check`"));
         assert_eq!(stats.findings[1].rule, "mutant-timeout");
+    }
+
+    #[test]
+    fn reports_baseline_failure_instead_of_silent_pass() {
+        let json = r#"{
+  "outcomes": [
+    { "scenario": "Baseline", "summary": "Failure" },
+    { "scenario": "Baseline", "summary": "BuildFailure" }
+  ]
+}"#;
+        let stats = parse_outcomes_json(json).unwrap();
+        assert_eq!(stats.caught, 0);
+        assert_eq!(stats.missed, 0);
+        assert_eq!(stats.findings.len(), 2);
+        assert_eq!(stats.findings[0].rule, "mutants-baseline-failed");
+        assert_eq!(stats.findings[0].severity, Severity::Error);
+        assert!(stats.findings[0].message.contains("Failure"));
+        assert_eq!(stats.findings[1].rule, "mutants-baseline-failed");
+        assert!(stats.findings[1].message.contains("BuildFailure"));
     }
 }

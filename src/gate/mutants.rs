@@ -205,12 +205,26 @@ fn run_mutants_pass(
     let arg_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
     let out = runner::run_cmd("cargo", &arg_refs, root)?;
 
-    if let Some(stats) = mutants_parse::parse_outcomes_dir(out_dir)? {
-        combined.merge(stats);
-        return Ok(());
-    }
+    let parsed = mutants_parse::parse_outcomes_dir(out_dir)?;
+    record_pass_result(parsed, &out, combined, errors);
+    Ok(())
+}
 
-    if !out.success {
+fn record_pass_result(
+    parsed: Option<MutantStats>,
+    out: &runner::CmdOutput,
+    combined: &mut MutantStats,
+    errors: &mut Vec<Finding>,
+) {
+    let has_findings = if let Some(stats) = parsed {
+        let found = !stats.findings.is_empty();
+        combined.merge(stats);
+        found
+    } else {
+        false
+    };
+
+    if !out.success && !has_findings {
         let msg = out
             .stderr
             .lines()
@@ -230,7 +244,6 @@ fn run_mutants_pass(
             ),
         });
     }
-    Ok(())
 }
 
 fn create_scratch_dir() -> Result<PathBuf> {
@@ -262,5 +275,83 @@ mod tests {
                 .unwrap()
                 .contains("--all-mutants")
         );
+    }
+
+    #[test]
+    fn record_pass_result_reports_nonzero_exit_without_findings_and_avoids_duplicates() {
+        let ok_out = runner::CmdOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms: 1,
+        };
+        let mut combined_ok = MutantStats::default();
+        let mut errors_ok = Vec::new();
+        record_pass_result(
+            Some(MutantStats {
+                caught: 2,
+                ..MutantStats::default()
+            }),
+            &ok_out,
+            &mut combined_ok,
+            &mut errors_ok,
+        );
+        assert_eq!(combined_ok.caught, 2);
+        assert_eq!(errors_ok, Vec::new());
+
+        let fail_out = runner::CmdOutput {
+            status_code: Some(1),
+            success: false,
+            stdout: String::new(),
+            stderr: "baseline build failed".to_owned(),
+            duration_ms: 1,
+        };
+        let mut combined_empty = MutantStats::default();
+        let mut errors_empty = Vec::new();
+        record_pass_result(
+            Some(MutantStats::default()),
+            &fail_out,
+            &mut combined_empty,
+            &mut errors_empty,
+        );
+        assert_eq!(errors_empty.len(), 1);
+        assert_eq!(errors_empty[0].rule, "mutants-error");
+        assert_eq!(errors_empty[0].message, "baseline build failed");
+
+        let mut combined_finding = MutantStats::default();
+        let mut errors_finding = Vec::new();
+        record_pass_result(
+            Some(MutantStats {
+                findings: vec![Finding {
+                    rule: "mutants-baseline-failed".to_owned(),
+                    severity: Severity::Error,
+                    file: None,
+                    line: None,
+                    message: "baseline failed".to_owned(),
+                    hint: None,
+                }],
+                ..MutantStats::default()
+            }),
+            &fail_out,
+            &mut combined_finding,
+            &mut errors_finding,
+        );
+        assert_eq!(combined_finding.findings.len(), 1);
+        assert_eq!(errors_finding, Vec::new());
+
+        let quiet_fail = runner::CmdOutput {
+            status_code: Some(1),
+            success: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            duration_ms: 1,
+        };
+        let mut combined_none = MutantStats::default();
+        let mut errors_none = Vec::new();
+        record_pass_result(None, &quiet_fail, &mut combined_none, &mut errors_none);
+        assert_eq!(errors_none.len(), 1);
+        assert_eq!(errors_none[0].rule, "mutants-error");
+        assert_eq!(errors_none[0].message, "cargo mutants execution failed");
     }
 }

@@ -42,10 +42,11 @@ Before reporting a task done, run:
 rust-gate deep --json
 ```
 - Runs `check` + `cargo deny check` + smart `cargo-mutants` (automatically targeting both tracked git diffs and brand-new untracked `src/**/*.rs` files!) + conditional `miri` (when `unsafe` is found) + optional `cargo-machete`.
-- If `mutants` reports `mutant-survived`, write targeted boundary/assertion tests covering that behavior instead of smoke tests.
+- When changes are already committed (e.g., on a PR branch or clean working tree), pass `--base-ref <REF>` (such as `rust-gate deep --base-ref origin/main --json`, which diffs against `git merge-base <REF> HEAD`) or `--all-mutants` for a full-crate sweep in CI; without them, a clean working tree emits a `mutants-zero-targets` warning instead of claiming coverage.
+- If `mutants` reports `mutant-survived`, write targeted unit/boundary assertion tests covering that behavior instead of smoke tests.
 
 ## 5. Non-Negotiable Anti-Cheat Rules
-- **NEVER** add `#[allow(...)]` to bypass Clippy or rustc.
-- **NEVER** edit `tests/contracts/` to make broken code pass, and **NEVER** run `rust-gate lock` yourself — only a human approves and locks contracts.
+- **NEVER** add `#[allow(...)]`, use `#[expect(...)]` on protected safety/anti-cheat lints (`unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `allow_attributes`, `unsafe_code`), or bypass checks with `#[cfg(any())]` / `#[cfg_attr(..., ignore)]`.
+- **NEVER** edit `tests/contracts/` or protected gate configs (`rust-gate.toml`, `clippy.toml`, `deny.toml` — all SHA-256 locked in `contracts.lock`), and **NEVER** run `rust-gate lock` yourself — only a human approves and locks contracts/configs.
 - **NEVER** add `#[ignore]` without human approval and a `// gate-allow: <reason>` comment.
-- **NEVER** weaken `Cargo.toml` `[lints]` or `rust-gate.toml` thresholds.
+- **NEVER** weaken root `[lints]` in `Cargo.toml`, and ensure every workspace member crate inherits `[lints] workspace = true`.
