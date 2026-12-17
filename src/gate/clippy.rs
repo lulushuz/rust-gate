@@ -59,10 +59,24 @@ pub fn run_clippy(root: &Path) -> Result<CheckResult> {
         root,
     )?;
 
-    let mut findings = parse_clippy_json(&out.stdout);
-    if !out.success && findings.is_empty() {
-        let msg = out
-            .stderr
+    let findings =
+        finalize_clippy_findings(out.success, &out.stderr, parse_clippy_json(&out.stdout));
+
+    Ok(CheckResult::from_findings(
+        "clippy",
+        out.duration_ms,
+        "zero compiler or clippy warnings",
+        findings,
+    ))
+}
+
+fn finalize_clippy_findings(
+    success: bool,
+    stderr: &str,
+    mut findings: Vec<Finding>,
+) -> Vec<Finding> {
+    if !success && !findings.iter().any(|f| f.severity == Severity::Error) {
+        let msg = stderr
             .lines()
             .map(str::trim)
             .find(|l| !l.is_empty())
@@ -77,13 +91,7 @@ pub fn run_clippy(root: &Path) -> Result<CheckResult> {
             hint: Some("Run `cargo clippy --all-targets` to inspect compiler errors.".to_owned()),
         });
     }
-
-    Ok(CheckResult::from_findings(
-        "clippy",
-        out.duration_ms,
-        "zero compiler or clippy warnings",
-        findings,
-    ))
+    findings
 }
 
 /// Parse NDJSON lines emitted by `cargo clippy --message-format=json`.
@@ -163,5 +171,20 @@ mod tests {
         assert_eq!(findings[0].file.as_deref(), Some("src/lib.rs"));
         assert_eq!(findings[0].line, Some(14));
         assert!(findings[0].hint.as_deref().unwrap().contains('?'));
+    }
+
+    #[test]
+    fn nonzero_clippy_with_only_warnings_still_emits_error_finding() {
+        let warn = Finding {
+            rule: "clippy::style".to_owned(),
+            severity: Severity::Warning,
+            file: Some("src/lib.rs".to_owned()),
+            line: Some(3),
+            message: "minor warning".to_owned(),
+            hint: None,
+        };
+        let finalized = finalize_clippy_findings(false, "error: linker failed", vec![warn]);
+        assert!(finalized.iter().any(|f| f.severity == Severity::Error));
+        assert!(finalized.iter().any(|f| f.rule == "clippy-error"));
     }
 }
