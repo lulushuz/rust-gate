@@ -84,6 +84,9 @@ enum Commands {
         /// Mutate the entire crate instead of targeting git diff + untracked files.
         #[arg(long)]
         all_mutants: bool,
+        /// Git base ref/commit for diff-based mutation targeting (e.g. origin/main).
+        #[arg(long, value_name = "REF")]
+        base_ref: Option<String>,
     },
     /// Search or retrieve embedded Modern Rust guidance.
     Guide {
@@ -199,10 +202,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             json,
             strict,
             all_mutants,
+            base_ref,
         } => {
             let root = rust_gate::resolve_root(path)?;
             let cfg = rust_gate::config::GateConfig::load(&root)?;
-            let report = rust_gate::gate::run_deep(&root, &cfg, strict, all_mutants)?;
+            let report =
+                rust_gate::gate::run_deep(&root, &cfg, strict, all_mutants, base_ref.as_deref())?;
             print_gate_report(&report, json)
         }
         Commands::Guide { action } => run_guide(action),

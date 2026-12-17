@@ -18,10 +18,16 @@ pub struct MutationTargets {
     pub in_git: bool,
     pub diff_text: String,
     pub target_files: Vec<String>,
+    pub base_ref_error: Option<String>,
 }
 
 /// Run `cargo-mutants` using smart git diff + untracked-file targeting unless `all_mutants` is set.
-pub fn run_mutants(root: &Path, config: &GateConfig, all_mutants: bool) -> Result<CheckResult> {
+pub fn run_mutants(
+    root: &Path,
+    config: &GateConfig,
+    all_mutants: bool,
+    cli_base_ref: Option<&str>,
+) -> Result<CheckResult> {
     if runner::command_exists("cargo", &["mutants", "--version"]).is_none() {
         return Ok(CheckResult::skipped(
             "mutants",
@@ -32,7 +38,7 @@ pub fn run_mutants(root: &Path, config: &GateConfig, all_mutants: bool) -> Resul
 
     let start = Instant::now();
     let scratch = create_scratch_dir()?;
-    let result = run_mutants_in_scratch(root, config, all_mutants, &scratch, start);
+    let result = run_mutants_in_scratch(root, config, all_mutants, cli_base_ref, &scratch, start);
     let _ = fs::remove_dir_all(&scratch);
     result
 }
@@ -41,11 +47,13 @@ fn run_mutants_in_scratch(
     root: &Path,
     config: &GateConfig,
     all_mutants: bool,
+    cli_base_ref: Option<&str>,
     scratch: &Path,
     start: Instant,
 ) -> Result<CheckResult> {
     let mut combined = MutantStats::default();
     let mut errors = Vec::new();
+    let effective_base = cli_base_ref.or(config.mutants.base_ref.as_deref());
 
     if all_mutants {
         let out_dir = scratch.join("all");
@@ -59,7 +67,27 @@ fn run_mutants_in_scratch(
             &mut errors,
         )?;
     } else {
-        let targets = collect_targets(root, config)?;
+        let targets = collect_targets_with_base(root, config, effective_base)?;
+        if let Some(ref_err) = targets.base_ref_error {
+            let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            return Ok(CheckResult::from_findings(
+                "mutants",
+                duration_ms,
+                "invalid base ref",
+                vec![Finding {
+                    rule: "mutants-invalid-base-ref".to_owned(),
+                    severity: Severity::Error,
+                    file: None,
+                    line: None,
+                    message: ref_err,
+                    hint: Some(
+                        "Pass a valid git ref to `--base-ref <ref>` or fix `[mutants].base_ref` in rust-gate.toml."
+                            .to_owned(),
+                    ),
+                }],
+            ));
+        }
+
         if targets.in_git {
             if targets.diff_text.trim().is_empty() && targets.target_files.is_empty() {
                 let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -171,7 +199,6 @@ fn run_mutants_pass(
         return Ok(());
     }
 
-    // `cargo mutants` exits 0 when a diff touches no mutable functions (e.g., tests-only edits).
     if !out.success {
         let msg = out
             .stderr
@@ -195,8 +222,17 @@ fn run_mutants_pass(
     Ok(())
 }
 
-/// Collect tracked `.rs` git diff and untracked `src/**/*.rs` files.
+/// Collect tracked `.rs` git diff and untracked `src/**/*.rs` files using configured `base_ref`.
 pub fn collect_targets(root: &Path, config: &GateConfig) -> Result<MutationTargets> {
+    collect_targets_with_base(root, config, config.mutants.base_ref.as_deref())
+}
+
+/// Collect tracked `.rs` git diff and untracked `src/**/*.rs` files against an optional `base_ref`.
+pub fn collect_targets_with_base(
+    root: &Path,
+    config: &GateConfig,
+    base_ref: Option<&str>,
+) -> Result<MutationTargets> {
     let Ok(inside) = runner::run_cmd("git", &["rev-parse", "--is-inside-work-tree"], root) else {
         return Ok(MutationTargets::default());
     };
@@ -209,11 +245,20 @@ pub fn collect_targets(root: &Path, config: &GateConfig) -> Result<MutationTarge
 
     let mut diff_text = String::new();
     let mut files = BTreeSet::new();
+    let mut base_ref_error = None;
 
-    if let Some(base_ref) = &config.mutants.base_ref {
-        let out = runner::run_cmd("git", &["diff", base_ref, "--", "*.rs"], root)?;
+    if let Some(base) = base_ref {
+        let out = runner::run_cmd("git", &["diff", base, "--", "*.rs"], root)?;
         if out.success {
             diff_text = out.stdout;
+        } else {
+            let reason = out
+                .stderr
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("unknown git diff error");
+            base_ref_error = Some(format!("git diff against `{base}` failed: {reason}"));
         }
     } else if has_head {
         let out = runner::run_cmd("git", &["diff", "HEAD", "--", "*.rs"], root)?;
@@ -248,6 +293,7 @@ pub fn collect_targets(root: &Path, config: &GateConfig) -> Result<MutationTarge
         in_git: true,
         diff_text,
         target_files: files.into_iter().collect(),
+        base_ref_error,
     })
 }
 
@@ -259,7 +305,26 @@ fn is_mutable_src_path(rel_path: &str, excludes: &[String]) -> bool {
     if !is_src {
         return false;
     }
-    !excludes.iter().any(|ex| ex == rel_path)
+    !excludes.iter().any(|ex| matches_exclude(rel_path, ex))
+}
+
+fn matches_exclude(path: &str, pat: &str) -> bool {
+    if path == pat {
+        return true;
+    }
+    if let Some(dir) = pat.strip_suffix('/') {
+        return path.starts_with(pat) || path == dir;
+    }
+    if let Some(suffix) = pat.strip_prefix("**/") {
+        return path == suffix || path.ends_with(&format!("/{suffix}"));
+    }
+    if let Some(prefix) = pat.strip_suffix('*') {
+        return path.starts_with(prefix);
+    }
+    if let Some(suffix) = pat.strip_prefix('*') {
+        return path.ends_with(suffix);
+    }
+    false
 }
 
 fn create_scratch_dir() -> Result<PathBuf> {
@@ -278,17 +343,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn collects_untracked_greenfield_src_files_and_respects_excludes() {
+    fn collects_untracked_greenfield_src_files_and_respects_glob_excludes() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("rust-gate-mtargets-{nanos}"));
-        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("src/generated")).unwrap();
         fs::create_dir_all(dir.join("tests")).unwrap();
 
         runner::run_cmd("git", &["init", "-b", "main"], &dir).unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(dir.join("src/generated/out.rs"), "pub fn g() {}\n").unwrap();
         fs::write(
             dir.join("src/math.rs"),
             "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
@@ -297,7 +363,7 @@ mod tests {
         fs::write(dir.join("tests/smoke.rs"), "#[test] fn ok() {}\n").unwrap();
 
         let mut cfg = GateConfig::default();
-        cfg.mutants.exclude = vec!["src/main.rs".to_owned()];
+        cfg.mutants.exclude = vec!["src/main.rs".to_owned(), "src/generated/*".to_owned()];
 
         let targets = collect_targets(&dir, &cfg).unwrap();
         assert!(targets.in_git);

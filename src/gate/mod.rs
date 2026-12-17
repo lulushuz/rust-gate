@@ -40,6 +40,7 @@ pub fn run_deep(
     config: &GateConfig,
     strict: bool,
     all_mutants: bool,
+    base_ref: Option<&str>,
 ) -> Result<GateReport> {
     let scan_res = scan::run_scan(root, config)?;
     let fmt_res = fmt::run_fmt(root)?;
@@ -67,7 +68,7 @@ pub fn run_deep(
             }],
         )
     } else {
-        mutants::run_mutants(root, config, all_mutants)?
+        mutants::run_mutants(root, config, all_mutants, base_ref)?
     };
 
     let miri_res = unsafe_miri::run_unsafe_miri(root)?;
