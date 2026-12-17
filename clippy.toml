@@ -1,0 +1,7 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "Mutating process environment variables is unsafe across threads; pass env per-command instead." },
+    { path = "std::env::remove_var", reason = "Mutating process environment variables is unsafe across threads; pass env per-command instead." },
+]
