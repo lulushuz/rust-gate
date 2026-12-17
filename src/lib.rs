@@ -1,5 +1,8 @@
 //! `rust-gate`: deterministic verification and anti-cheat harness for greenfield Rust projects.
 
+pub mod config;
+pub mod runner;
+
 use std::path::PathBuf;
 
 /// Resolve the project root path, defaulting to the current working directory.
