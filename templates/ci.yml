@@ -22,7 +22,7 @@ jobs:
       - name: Install prebuilt verification tools
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny,cargo-mutants,cargo-nextest
+          tool: cargo-deny,cargo-mutants,cargo-nextest,cargo-machete
       - name: Install rust-gate
         run: |
           # Replace with `cargo install --locked rust-gate` once published on crates.io

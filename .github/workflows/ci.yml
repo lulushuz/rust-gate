@@ -22,7 +22,7 @@ jobs:
       - name: Install prebuilt verification tools
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny,cargo-mutants,cargo-nextest
+          tool: cargo-deny,cargo-mutants,cargo-nextest,cargo-machete
       - name: Verify contracts lock and run strict check gate
         run: |
           cargo run -- lock --check --json
