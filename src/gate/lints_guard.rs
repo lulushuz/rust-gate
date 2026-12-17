@@ -218,7 +218,10 @@ fn extract_string_array(val: Option<&Value>) -> Vec<String> {
 
 fn resolve_lints_table(doc: &Value) -> Option<&toml::map::Map<String, Value>> {
     if let Some(lints) = doc.get("lints").and_then(Value::as_table) {
-        return Some(lints);
+        let inherits_workspace = lints.get("workspace").and_then(Value::as_bool) == Some(true);
+        if !inherits_workspace {
+            return Some(lints);
+        }
     }
     doc.get("workspace")
         .and_then(Value::as_table)

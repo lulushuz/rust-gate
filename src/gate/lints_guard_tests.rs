@@ -90,3 +90,55 @@ allow_attributes = "forbid"
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn non_virtual_workspace_root_inheriting_workspace_lints_resolves_workspace_table() {
+    let dir = temp_ws("non_virtual_ws");
+    let manifest = r#"[package]
+name = "root-pkg"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["crates/*"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+allow_attributes = "deny"
+
+[lints]
+workspace = true
+"#;
+    fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+
+    fs::create_dir_all(dir.join("crates/sub")).unwrap();
+    fs::write(
+        dir.join("crates/sub/Cargo.toml"),
+        "[package]\nname = \"sub\"\nversion = \"0.1.0\"\n[lints]\nworkspace = true\n",
+    )
+    .unwrap();
+
+    let cfg = GateConfig::default();
+    assert_eq!(check_manifest_lints(&dir, &cfg), Vec::new());
+
+    fs::write(
+        dir.join("Cargo.toml"),
+        manifest.replace("unwrap_used = \"deny\"", "unwrap_used = \"allow\""),
+    )
+    .unwrap();
+    let findings = check_manifest_lints(&dir, &cfg);
+    assert!(findings.iter().any(|f| {
+        f.rule == "lints-weakened"
+            && f.file.as_deref() == Some("Cargo.toml")
+            && f.message.contains("unwrap_used")
+    }));
+
+    let _ = fs::remove_dir_all(&dir);
+}
