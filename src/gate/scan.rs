@@ -195,36 +195,60 @@ fn scan_unjustified_ignores(
     marker: &str,
     findings: &mut Vec<Finding>,
 ) {
+    let lines: Vec<&str> = content.lines().collect();
     let mut state = LexState::default();
-    let mut prev_non_empty_line = String::new();
+    let mut parsed = Vec::with_capacity(lines.len());
+    for raw in &lines {
+        parsed.push(lex_rust_line(raw, &mut state));
+    }
 
-    for (idx, raw_line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        let (code, comment) = lex_rust_line(raw_line, &mut state);
-
-        if has_ignore_attr(&code) {
-            let justified_here = comment.contains(marker);
-            let justified_prev = prev_non_empty_line.contains(marker);
-            if !justified_here && !justified_prev {
-                findings.push(Finding {
-                    rule: "unjustified-ignore".to_owned(),
-                    severity: Severity::Error,
-                    file: Some(rel_path.to_owned()),
-                    line: Some(line_no),
-                    message: format!(
-                        "`#[ignore]` used without `{marker} <reason>` justification comment"
-                    ),
-                    hint: Some(format!(
-                        "Remove `#[ignore]` and fix the test, or document approval with `// {marker} <reason>`."
-                    )),
-                });
-            }
+    for (idx, (code, comment)) in parsed.iter().enumerate() {
+        if !has_ignore_attr(code) {
+            continue;
         }
-
-        if !raw_line.trim().is_empty() {
-            raw_line.clone_into(&mut prev_non_empty_line);
+        let justified_here = comment.contains(marker);
+        let justified_above = has_marker_in_item_header(&lines, &parsed, idx, marker);
+        if !justified_here && !justified_above {
+            findings.push(Finding {
+                rule: "unjustified-ignore".to_owned(),
+                severity: Severity::Error,
+                file: Some(rel_path.to_owned()),
+                line: Some(idx + 1),
+                message: format!(
+                    "`#[ignore]` used without `{marker} <reason>` justification comment"
+                ),
+                hint: Some(format!(
+                    "Remove `#[ignore]` and fix the test, or document approval with `// {marker} <reason>`."
+                )),
+            });
         }
     }
+}
+
+fn has_marker_in_item_header(
+    raw_lines: &[&str],
+    parsed: &[(String, String)],
+    idx: usize,
+    marker: &str,
+) -> bool {
+    let mut j = idx;
+    while j > 0 {
+        j -= 1;
+        let trimmed_raw = raw_lines[j].trim();
+        if trimmed_raw.is_empty() {
+            continue;
+        }
+        let (code, comment) = &parsed[j];
+        if comment.contains(marker) {
+            return true;
+        }
+        let trimmed_code = code.trim();
+        if trimmed_code.is_empty() || trimmed_code.starts_with("#[") {
+            continue;
+        }
+        break;
+    }
+    false
 }
 
 fn has_ignore_attr(code: &str) -> bool {
@@ -270,4 +294,103 @@ pub fn render_human(result: &CheckResult) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::init;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_init_crate(label: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rust-gate-scan-{label}-{nanos}"));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        init::run_init(&dir, false).unwrap();
+        dir
+    }
+
+    #[test]
+    fn clean_project_passes_scan_even_with_ignore_in_comments_and_strings() {
+        let dir = temp_init_crate("clean");
+        fs::write(
+            dir.join("src/lib.rs"),
+            "// #[ignore] in comment\npub fn sample() -> &'static str { \"#[ignore]\" }\n",
+        )
+        .unwrap();
+        let cfg = GateConfig::load(&dir).unwrap();
+        let res = run_scan(&dir, &cfg).unwrap();
+        assert_eq!(
+            res.status,
+            CheckStatus::Pass,
+            "findings: {:?}",
+            res.findings
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_catches_tampered_contract_weakened_lints_unjustified_ignore_and_bloat() {
+        let dir = temp_init_crate("violations");
+        fs::create_dir_all(dir.join("tests/contracts")).unwrap();
+        fs::write(dir.join("tests/contracts/c.rs"), "#[test] fn ok() {}\n").unwrap();
+        let mut cfg = GateConfig::load(&dir).unwrap();
+        lock::write_lockfile(&dir, &cfg).unwrap();
+
+        // 1. Tamper contract
+        fs::write(
+            dir.join("tests/contracts/c.rs"),
+            "#[test] fn tampered() {}\n",
+        )
+        .unwrap();
+        // 2. Weaken Cargo.toml lints
+        let manifest = fs::read_to_string(dir.join("Cargo.toml"))
+            .unwrap()
+            .replace("unwrap_used = \"deny\"", "unwrap_used = \"allow\"");
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        // 3. Add unjustified #[ignore] and justified #[ignore]
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(
+            dir.join("tests/t.rs"),
+            "#[test]\n#[ignore]\nfn bad() {}\n// gate-allow: needs docker\n#[test]\n#[ignore]\nfn ok() {}\n",
+        )
+        .unwrap();
+        // 4. Add bloated file (using lower thresholds for fast test)
+        cfg.files.warn_lines = 5;
+        cfg.files.fail_lines = 10;
+        let big = "pub fn x() {}\n".repeat(12);
+        fs::write(dir.join("src/big.rs"), &big).unwrap();
+        fs::write(dir.join("src/exempt_big.rs"), &big).unwrap();
+        cfg.files.exempt = vec!["src/exempt_*".to_owned()];
+
+        let res = run_scan(&dir, &cfg).unwrap();
+        assert_eq!(res.status, CheckStatus::Fail);
+        let rules: Vec<&str> = res.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert!(rules.contains(&"contract-modified"), "{rules:?}");
+        assert!(rules.contains(&"lints-weakened"), "{rules:?}");
+        assert!(rules.contains(&"file-too-long"), "{rules:?}");
+        assert_eq!(
+            res.findings
+                .iter()
+                .filter(|f| f.rule == "unjustified-ignore")
+                .count(),
+            1
+        );
+        assert!(
+            !res.findings
+                .iter()
+                .any(|f| f.file.as_deref() == Some("src/exempt_big.rs"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
