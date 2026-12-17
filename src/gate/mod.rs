@@ -4,6 +4,7 @@ pub mod clippy;
 pub mod deny;
 pub mod fmt;
 pub mod lints_guard;
+pub mod mutants;
 pub mod mutants_parse;
 pub mod optional;
 pub mod report;
