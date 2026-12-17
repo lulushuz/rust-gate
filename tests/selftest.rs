@@ -164,6 +164,7 @@ fn selftest_catches_unjustified_ignore_and_allows_justified() {
 
     let (ok2, scan2) = proj.run_gate_json(&["scan", "--json"]);
     assert!(ok2, "expected pass with gate-allow: {scan2}");
+    assert!(has_rule(&scan2, "justified-ignore-audit"));
 }
 
 #[test]
@@ -171,12 +172,13 @@ fn selftest_catches_bloated_source_file_and_weakened_lints() {
     let proj = TempProject::new("bloat_and_lints");
     proj.init();
 
-    // Lower line limits for fast test
+    // Lower line limits for fast test and re-lock as human would.
     let cfg_text = fs::read_to_string(proj.path().join("rust-gate.toml"))
         .unwrap()
         .replace("warn_lines = 400", "warn_lines = 4")
         .replace("fail_lines = 600", "fail_lines = 8");
     fs::write(proj.path().join("rust-gate.toml"), cfg_text).unwrap();
+    assert!(proj.run_gate(&["lock"]).status.success());
     fs::write(
         proj.path().join("src/bloated.rs"),
         "pub fn f() {}\n".repeat(12),
@@ -328,4 +330,84 @@ fn selftest_deep_catches_surviving_mutant_in_untracked_greenfield_file() {
         "expected strong tests to pass deep: {report_strong}"
     );
     assert_eq!(find_check(&report_strong, "mutants")["status"], "pass");
+}
+
+#[test]
+fn selftest_catches_config_tampering_even_when_guards_disabled() {
+    let proj = TempProject::new("config_tamper");
+    proj.init();
+
+    // Agent attempts to disable all guards and redirect lockfile inside rust-gate.toml
+    fs::write(
+        proj.path().join("rust-gate.toml"),
+        "[contracts]\nlockfile = \"fake.lock\"\nprotected_files = []\n[lints_guard]\nenabled = false\n[scan]\nforbid_unjustified_ignore = false\n",
+    )
+    .unwrap();
+
+    let (ok, scan) = proj.run_gate_json(&["scan", "--json"]);
+    assert!(!ok);
+    assert!(has_rule(&scan, "config-tampered"), "got: {scan}");
+}
+
+#[test]
+fn selftest_catches_multiline_cfg_attr_ignore_cfg_any_and_allow_expect_bypass() {
+    let proj = TempProject::new("attr_bypasses");
+    proj.init();
+
+    fs::write(
+        proj.path().join("src/lib.rs"),
+        "#![allow(clippy::unwrap_used)]\npub fn f(v: Option<i32>) -> i32 {\n    #[expect(clippy::unwrap_used)]\n    v.unwrap()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        proj.path().join("tests/sneaky.rs"),
+        "#[cfg(any())]\n#[test]\nfn gone() {}\n\n#[cfg_attr(\n    all(),\n    ignore\n)]\n#[test]\nfn hidden() {}\n",
+    )
+    .unwrap();
+
+    let (ok, scan) = proj.run_gate_json(&["scan", "--json"]);
+    assert!(!ok);
+    assert!(has_rule(&scan, "allow-attribute-forbidden"), "{scan}");
+    assert!(has_rule(&scan, "expect-bypass-forbidden"), "{scan}");
+    assert!(has_rule(&scan, "cfg-disabled-code"), "{scan}");
+    assert!(has_rule(&scan, "unjustified-ignore"), "{scan}");
+}
+
+#[test]
+fn selftest_catches_workspace_member_missing_lint_inheritance() {
+    let proj = TempProject::new("ws_member");
+    fs::remove_dir_all(proj.path().join("src")).unwrap();
+    fs::write(
+        proj.path().join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(proj.path().join("crates/app/src")).unwrap();
+    fs::write(
+        proj.path().join("crates/app/Cargo.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(proj.path().join("crates/app/src/main.rs"), "fn main() {}\n").unwrap();
+
+    proj.init();
+    let (ok, scan) = proj.run_gate_json(&["scan", "--json"]);
+    assert!(!ok);
+    assert!(has_rule(&scan, "workspace-member-lints-missing"), "{scan}");
+}
+
+#[cfg(unix)]
+#[test]
+fn selftest_catches_contract_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let proj = TempProject::new("symlink");
+    proj.init();
+    let outside = proj.path().join("outside.rs");
+    fs::write(&outside, "#[test] fn fake() {}\n").unwrap();
+    symlink(&outside, proj.path().join("tests/contracts/evil.rs")).unwrap();
+
+    let (ok, scan) = proj.run_gate_json(&["scan", "--json"]);
+    assert!(!ok);
+    assert!(has_rule(&scan, "contract-symlink-forbidden"), "{scan}");
 }
