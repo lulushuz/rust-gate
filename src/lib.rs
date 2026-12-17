@@ -1,0 +1,11 @@
+//! `rust-gate`: deterministic verification and anti-cheat harness for greenfield Rust projects.
+
+use std::path::PathBuf;
+
+/// Resolve the project root path, defaulting to the current working directory.
+pub fn resolve_root(path: Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    match path {
+        Some(p) => Ok(p),
+        None => Ok(std::env::current_dir()?),
+    }
+}

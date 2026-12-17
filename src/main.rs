@@ -1,0 +1,149 @@
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "rust-gate",
+    version,
+    about = "Deterministic verification and anti-cheat harness for greenfield Rust projects"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Initialize rust-gate templates, strict Cargo.toml lints, and contracts.lock.
+    Init {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Overwrite existing config/template files.
+        #[arg(long)]
+        force: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check required and optional Rust verification tools on this machine.
+    Doctor {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hash tests/contracts/ into contracts.lock (human approval step) or verify with --check.
+    Lock {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Verify contracts.lock without modifying it.
+        #[arg(long)]
+        check: bool,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run zero-compile anti-cheat and file-bloat checks.
+    Scan {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run fast verification gate (scan + fmt + clippy + tests).
+    Check {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Fail if any check is skipped due to a missing tool.
+        #[arg(long)]
+        strict: bool,
+    },
+    /// Run deep verification gate (check + cargo-deny + smart cargo-mutants + optional miri/machete).
+    Deep {
+        /// Target project directory (defaults to current directory).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+        /// Fail if any check is skipped due to a missing tool.
+        #[arg(long)]
+        strict: bool,
+        /// Mutate the entire crate instead of targeting git diff + untracked files.
+        #[arg(long)]
+        all_mutants: bool,
+    },
+    /// Search or retrieve embedded Modern Rust guidance.
+    Guide {
+        #[command(subcommand)]
+        action: GuideCommands,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum GuideCommands {
+    /// Search embedded guides by keyword.
+    Search {
+        /// Search query (2-5 keywords work best).
+        query: String,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Retrieve one or more guides by comma-separated IDs.
+    Get {
+        /// Guide ID or comma-separated IDs (e.g. ownership-borrowing,error-handling).
+        id: String,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List all available embedded Modern Rust guides.
+    List {
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    match cli.command {
+        Commands::Init { path, .. }
+        | Commands::Doctor { path, .. }
+        | Commands::Lock { path, .. }
+        | Commands::Scan { path, .. }
+        | Commands::Check { path, .. }
+        | Commands::Deep { path, .. } => {
+            let root = rust_gate::resolve_root(path)?;
+            println!("rust-gate command scaffolded for {}", root.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Guide { action } => {
+            println!("guide scaffolded: {action:?}");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
