@@ -39,32 +39,43 @@ pub fn run_tests(root: &Path) -> Result<CheckResult> {
         }
     }
 
+    let mut ran_doctests = false;
     if has_library_target(root) {
         let doc_out = runner::run_cmd("cargo", &["test", "--doc"], root)?;
         total_ms = total_ms.saturating_add(doc_out.duration_ms);
-        if !doc_out.success && !doc_out.stderr.contains("no library targets found") {
-            let doc_fails = parse_failed_tests(&doc_out.stdout, &doc_out.stderr);
-            if doc_fails.is_empty() {
-                findings.push(fallback_failure(
-                    "doctest-failed",
-                    &doc_out.stderr,
-                    &doc_out.stdout,
-                    "cargo test --doc failed",
-                ));
-            } else {
-                findings.extend(doc_fails);
+        if doc_out.stderr.contains("no library targets found") {
+            ran_doctests = false;
+        } else {
+            ran_doctests = true;
+            if !doc_out.success {
+                let doc_fails = parse_failed_tests(&doc_out.stdout, &doc_out.stderr);
+                if doc_fails.is_empty() {
+                    findings.push(fallback_failure(
+                        "doctest-failed",
+                        &doc_out.stderr,
+                        &doc_out.stdout,
+                        "cargo test --doc failed",
+                    ));
+                } else {
+                    findings.extend(doc_fails);
+                }
             }
         }
     }
 
-    let summary = if use_nextest {
-        "all tests and doc-tests passed (nextest)"
-    } else {
-        "all tests and doc-tests passed (cargo test fallback)"
-    };
+    let summary = format_pass_summary(use_nextest, ran_doctests);
     Ok(CheckResult::from_findings(
         "test", total_ms, summary, findings,
     ))
+}
+
+fn format_pass_summary(use_nextest: bool, ran_doctests: bool) -> &'static str {
+    match (use_nextest, ran_doctests) {
+        (true, true) => "all tests and doc-tests passed (nextest)",
+        (true, false) => "all tests passed (nextest)",
+        (false, true) => "all tests and doc-tests passed (cargo test fallback)",
+        (false, false) => "all tests passed (cargo test fallback)",
+    }
 }
 
 fn has_library_target(root: &Path) -> bool {
@@ -112,8 +123,15 @@ fn parse_cargo_test_fail_line(line: &str) -> Option<&str> {
 fn parse_nextest_fail_line(line: &str) -> Option<&str> {
     let rest = line.strip_prefix("FAIL")?;
     let bracket_end = rest.find(']')?;
-    let name = rest[bracket_end + 1..].trim();
-    if name.is_empty() { None } else { Some(name) }
+    let after = rest[bracket_end + 1..].trim();
+    if after.is_empty() {
+        return None;
+    }
+    Some(
+        after
+            .rsplit_once(char::is_whitespace)
+            .map_or(after, |(_, test_name)| test_name.trim()),
+    )
 }
 
 fn fallback_failure(rule: &str, stderr: &str, stdout: &str, default_msg: &str) -> Finding {
@@ -155,6 +173,22 @@ test math::subtracts ... FAILED
 
         let f2 = parse_failed_tests("", nextest_out);
         assert_eq!(f2.len(), 1);
-        assert!(f2[0].message.contains("demo::tests math::subtracts"));
+        assert!(f2[0].message.contains("math::subtracts"));
+        assert_eq!(
+            f2[0].hint.as_deref(),
+            Some("Re-run `cargo test math::subtracts -- --nocapture` to debug.")
+        );
+    }
+
+    #[test]
+    fn pass_summary_omits_doctests_when_bin_only() {
+        assert_eq!(
+            format_pass_summary(true, false),
+            "all tests passed (nextest)"
+        );
+        assert_eq!(
+            format_pass_summary(false, true),
+            "all tests and doc-tests passed (cargo test fallback)"
+        );
     }
 }
