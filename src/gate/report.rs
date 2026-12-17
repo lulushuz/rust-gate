@@ -120,7 +120,12 @@ fn build_next_action(
     }
 
     if let Some(fail) = checks.iter().find(|c| c.status == CheckStatus::Fail) {
-        if let Some(first) = fail.findings.first() {
+        if let Some(first) = fail
+            .findings
+            .iter()
+            .find(|f| f.severity == crate::gate::Severity::Error)
+            .or_else(|| fail.findings.first())
+        {
             let loc = match (&first.file, first.line) {
                 (Some(f), Some(l)) => format!("{f}:{l}: "),
                 (Some(f), None) => format!("{f}: "),
