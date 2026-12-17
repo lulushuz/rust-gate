@@ -60,18 +60,7 @@ fn run_mutants_in_scratch(
         )?;
     } else {
         let targets = collect_targets(root, config)?;
-        if !targets.in_git {
-            let out_dir = scratch.join("nogit");
-            run_mutants_pass(
-                root,
-                config,
-                &out_dir,
-                None,
-                &[],
-                &mut combined,
-                &mut errors,
-            )?;
-        } else {
+        if targets.in_git {
             if targets.diff_text.trim().is_empty() && targets.target_files.is_empty() {
                 let duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
                 return Ok(CheckResult::from_findings(
@@ -108,6 +97,17 @@ fn run_mutants_in_scratch(
                     &mut errors,
                 )?;
             }
+        } else {
+            let out_dir = scratch.join("nogit");
+            run_mutants_pass(
+                root,
+                config,
+                &out_dir,
+                None,
+                &[],
+                &mut combined,
+                &mut errors,
+            )?;
         }
     }
 
@@ -204,9 +204,8 @@ pub fn collect_targets(root: &Path, config: &GateConfig) -> Result<MutationTarge
         return Ok(MutationTargets::default());
     }
 
-    let has_head = runner::run_cmd("git", &["rev-parse", "--verify", "HEAD"], root)
-        .map(|o| o.success)
-        .unwrap_or(false);
+    let has_head =
+        runner::run_cmd("git", &["rev-parse", "--verify", "HEAD"], root).is_ok_and(|o| o.success);
 
     let mut diff_text = String::new();
     let mut files = BTreeSet::new();
