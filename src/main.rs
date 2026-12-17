@@ -131,8 +131,20 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
+        Commands::Doctor { path: _, json } => {
+            let report = rust_gate::doctor::run_doctor();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", rust_gate::doctor::render_human(&report));
+            }
+            Ok(if report.ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            })
+        }
         Commands::Init { path, .. }
-        | Commands::Doctor { path, .. }
         | Commands::Lock { path, .. }
         | Commands::Scan { path, .. }
         | Commands::Check { path, .. }

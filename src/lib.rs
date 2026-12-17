@@ -1,6 +1,7 @@
 //! `rust-gate`: deterministic verification and anti-cheat harness for greenfield Rust projects.
 
 pub mod config;
+pub mod doctor;
 pub mod runner;
 
 use std::path::PathBuf;
