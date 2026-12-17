@@ -3,6 +3,7 @@
 pub mod config;
 pub mod doctor;
 pub mod gate;
+pub mod guide;
 pub mod init;
 pub mod lock;
 pub mod runner;

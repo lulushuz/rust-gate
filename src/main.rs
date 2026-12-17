@@ -192,16 +192,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let root = rust_gate::resolve_root(path)?;
             let cfg = rust_gate::config::GateConfig::load(&root)?;
             let report = rust_gate::gate::run_check(&root, &cfg, strict)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print!("{}", rust_gate::gate::render_report_human(&report));
-            }
-            Ok(if report.status == rust_gate::gate::GateStatus::Pass {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            })
+            print_gate_report(&report, json)
         }
         Commands::Deep {
             path,
@@ -212,19 +203,55 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let root = rust_gate::resolve_root(path)?;
             let cfg = rust_gate::config::GateConfig::load(&root)?;
             let report = rust_gate::gate::run_deep(&root, &cfg, strict, all_mutants)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print!("{}", rust_gate::gate::render_report_human(&report));
-            }
-            Ok(if report.status == rust_gate::gate::GateStatus::Pass {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::from(1)
-            })
+            print_gate_report(&report, json)
         }
-        Commands::Guide { action } => {
-            println!("guide scaffolded: {action:?}");
+        Commands::Guide { action } => run_guide(action),
+    }
+}
+
+fn print_gate_report(report: &rust_gate::gate::GateReport, json: bool) -> anyhow::Result<ExitCode> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(report)?);
+    } else {
+        print!("{}", rust_gate::gate::render_report_human(report));
+    }
+    Ok(if report.status == rust_gate::gate::GateStatus::Pass {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn run_guide(action: GuideCommands) -> anyhow::Result<ExitCode> {
+    match action {
+        GuideCommands::Search { query, json } => {
+            let matches = rust_gate::guide::search_guides(&query);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&matches)?);
+            } else {
+                print!(
+                    "{}",
+                    rust_gate::guide::render_search_human(&query, &matches)
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        GuideCommands::Get { id, json } => {
+            let docs = rust_gate::guide::get_guides(&id)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&docs)?);
+            } else {
+                print!("{}", rust_gate::guide::render_docs_human(&docs));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        GuideCommands::List { json } => {
+            let items = rust_gate::guide::list_guides();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else {
+                print!("{}", rust_gate::guide::render_list_human(&items));
+            }
             Ok(ExitCode::SUCCESS)
         }
     }
