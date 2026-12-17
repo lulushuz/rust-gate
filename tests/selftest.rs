@@ -275,6 +275,7 @@ fn selftest_deep_catches_surviving_mutant_in_untracked_greenfield_file() {
     git(&["init", "-b", "main"]);
     git(&["config", "user.name", "Test"]);
     git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "commit.gpgsign", "false"]);
 
     // Generate Cargo.lock before committing baseline scaffold.
     let gen_lock = Command::new("cargo")
