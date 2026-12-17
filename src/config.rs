@@ -93,13 +93,14 @@ impl Default for LintsGuardConfig {
         Self {
             enabled: true,
             require_unsafe_forbid: true,
-            require_allow_attributes_forbid: true,
+            require_allow_attributes_forbid: false,
             required_clippy_deny: vec![
                 "unwrap_used".to_owned(),
                 "expect_used".to_owned(),
                 "panic".to_owned(),
                 "todo".to_owned(),
                 "unimplemented".to_owned(),
+                "allow_attributes".to_owned(),
             ],
         }
     }
